@@ -607,16 +607,11 @@ function slipLines(rules,staff){
   const d=deptOf(rules,staff);
   return {dept:d,add:(rules.addLines||[]).concat(d?d.addLines||[]:[]),ded:(rules.dedLines||[]).concat(d?d.dedLines||[]:[]),parts:d?d.particulars||[]:[]};
 }
-/* Rounds the net amount to a whole number by adding a 'Rounding off' line, so the slip still adds up. */
-function applyRounding(rules,adds,deds,base){
+/* Rounds only the final net amount (gross - deductions) to a whole number; additions and deductions keep their decimals. */
+function roundNetAmt(rules,raw){
   const mode=rules.roundNet||'nearest';
-  if(mode==='off')return;
-  const raw=round2(base+adds.reduce((s,x)=>s+x.amount,0)-deds.reduce((s,x)=>s+x.amount,0));
-  const t=mode==='up'?Math.ceil(raw-1e-9):mode==='down'?Math.floor(raw+1e-9):Math.round(raw);
-  const d=round2(t-raw);
-  if(!d)return;
-  const label=(rules.slip&&rules.slip.labels&&rules.slip.labels.rounding)||'Rounding off';
-  if(d>0)adds.push({label,month:'',amount:d,rounding:true});else deds.push({label,detail:'',amount:-d,rounding:true});
+  if(mode==='off')return round2(raw);
+  return mode==='up'?Math.ceil(round2(raw)-1e-9):mode==='down'?Math.floor(round2(raw)+1e-9):Math.round(round2(raw));
 }
 /* ---------- one month for one person ---------- */
 function calcMonth(staff,ym,rules,punchDays,entry,opts){
@@ -711,11 +706,10 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
     else v=String(p.value==null?'':p.value);
     return {label:p.label||'',value:v};
   }).filter(p=>p.label);
-  if(!opts.range)applyRounding(rules,adds,deds,total);
   const addTotal=round2(adds.reduce((s,x)=>s+x.amount,0));
   const dedTotal=round2(deds.reduce((s,x)=>s+x.amount,0));
   const gross=round2(total+addTotal);
-  const net=round2(gross-dedTotal);
+  const net=opts.range?round2(gross-dedTotal):roundNetAmt(rules,gross-dedTotal);
   return {days,total,daily,start,end,counts:c,daysWorked,fullDays,cycleDays,range:!!opts.range,earlyHours,adds,deds,addTotal,dedTotal,gross,net,payDays:rules.payDays,cur,countryName:country.name,vars,dept:SL.dept?SL.dept.name:'',parts};
 }
 
@@ -758,9 +752,8 @@ function calcFinal(staff,rules,punchDays,entry){
   if(st.includeSalary!==false)adds.push({label:(LB.finalSalary||'Salary up to last working day')+' ('+fmtD(fr.from)+' - '+fmtD(fr.to)+')',month:'',amount:mc.net});
   (st.adds||[]).forEach(x=>adds.push({label:x.label||'Addition',month:'',amount:round2(num(x.amount))}));
   (st.deds||[]).forEach(x=>deds.push({label:x.label||'Deduction',detail:'',amount:round2(num(x.amount))}));
-  applyRounding(rules,adds,deds,0);
   const addTotal=round2(adds.reduce((a,x)=>a+x.amount,0)),dedTotal=round2(deds.reduce((a,x)=>a+x.amount,0));
-  const gross=round2(addTotal),net=round2(gross-dedTotal);
+  const gross=round2(addTotal),net=roundNetAmt(rules,gross-dedTotal);
   const sl=slipLines(rules,staff);
   return {final:true,ym,from:fr.from,fromMode:fr.mode,exitType:staff.exitType,exitDate:staff.exitDate,joiningDate:staff.joiningDate||'',service:servicePeriod(staff.joiningDate,staff.exitDate),salaryNet:mc.net,adds,deds,addTotal,dedTotal,gross,net,cur:staffCur(rules,staff),dept:sl.dept?sl.dept.name:'',payDays:rules.payDays,total:salaryTotal(staff)};
 }
@@ -778,9 +771,8 @@ function calcLeave(staff,vac,rules){
   }
   const adds=(vac.adds||[]).map(x=>({label:x.label||'Addition',amount:round2(num(x.amount))}));
   const deds=(vac.deds||[]).map(x=>({label:x.label||'Deduction',amount:round2(num(x.amount))}));
-  applyRounding(rules,adds,deds,amount);
   const addTotal=round2(adds.reduce((a,x)=>a+x.amount,0)),dedTotal=round2(deds.reduce((a,x)=>a+x.amount,0));
-  const gross=round2(amount+addTotal),net=round2(gross-dedTotal);
+  const gross=round2(amount+addTotal),net=roundNetAmt(rules,gross-dedTotal);
   const sl=slipLines(rules,staff);
   return {leave:true,from:vac.from,to:vac.to,days,base,eq,baseLabel:eq&&eq.indexOf('ERROR')<0?'Formula':(mode==='total'?'Total salary':'Basic salary'),rate:round2(rate),amount,adds,deds,addTotal,dedTotal,gross,net,cur:staffCur(rules,staff),dept:sl.dept?sl.dept.name:'',payDays:rules.payDays,total:salaryTotal(staff)};
 }
@@ -1575,7 +1567,7 @@ function viewRules(){
    ${R.earlyMode==='hourly'?t('Early leaving grace (minutes)','earlyGraceMin','number'):''}
    ${t('Ignore double punches within (minutes)','dupMinutes','number')}</div>
    <p class="muted small" style="margin:8px 0 0">Weekday example: first punch by 9:50 AM and last at 7:00 PM or later is a full day; 9:51 to 10:45 AM is the late cut; after 10:45 AM is a half day, or a full day cut if the last punch is before 7:00 PM; after 2:00 PM follows the same rule; after 7:00 PM is a full day cut. On Saturday a first punch after 10:45 AM is also just the late cut. On time with the last punch in the half-day window is a half day. Late (up to 10:45) with a last punch in the window gets the late cut plus a half day. Hour basis turns the late cut and/or early leaving into hourly amounts (daily rate ÷ shift hours).</p></div>
-  <div class="card"><h3>Net salary rounding</h3><div class="grid3"><label class="lbl"><span>Round the net salary</span><select data-r="roundNet">${opts([['nearest','To the nearest whole number'],['up','Up to the next whole number'],['down','Down to the whole number'],['off','Do not round']],R.roundNet||'nearest')}</select></label></div><p class="muted small" style="margin:8px 0 0">The difference prints as a "Rounding off" line so the slip still adds up. Applies to monthly, leave and final settlement slips. Slips already approved keep their figures until you refresh them.</p></div>
+  <div class="card"><h3>Net salary rounding</h3><div class="grid3"><label class="lbl"><span>Round the net salary</span><select data-r="roundNet">${opts([['nearest','To the nearest whole number'],['up','Up to the next whole number'],['down','Down to the whole number'],['off','Do not round']],R.roundNet||'nearest')}</select></label></div><p class="muted small" style="margin:8px 0 0">Only the net salary (total salary + additions - total deductions) is rounded; additions and deductions keep their decimals. Applies to monthly, leave and final settlement slips. Slips already approved keep their figures until you refresh them.</p></div>
   <div class="card"><div class="cardhead"><h3>Sharing on approval</h3></div><div class="stack" style="gap:10px"><label class="cb"><input type="checkbox" data-r="autoShare.on" data-bool="1" ${R.autoShare.on?'checked':''}> When a slip is set to Approved, prepare it to share with the staff member straight away</label><div class="row">${[['whatsapp','WhatsApp'],['email','Email']].map(([k,l])=>`<label class="cb"><input type="checkbox" data-r="autoShare.${k}" data-bool="1" ${R.autoShare[k]!==false?'checked':''}> ${l}</label>`).join('')}</div>${t('Email subject','emailSubject')}<p class="muted small" style="margin:0">On approval the PDF is saved and a share box appears with Open WhatsApp and Open email buttons already filled in with the staff member's number, address and message. A web page cannot send messages or attach files by itself, so you attach the saved PDF and press send. On a phone that supports it, the device share sheet attaches the PDF for you. Turn this off to share only when you press Share slip.</p></div></div>
   <div class="card"><div class="cardhead"><h3>Your own deduction categories</h3>${add('dedCats','Add category')}</div><p class="muted small" style="margin:0 0 12px">Extra kinds of cut, for example "Grace-time fine" or "Early-leave fine". Choose a category as the result of a timing rule in a shift, or pick it as an Override on a day in the Attendance tab. Each category prints as its own deduction row on the slip.</p><div class="stack" style="gap:10px">${(R.dedCats||[]).map((x,i)=>`<div class="inl"><label class="lbl"><span>Category name (printed on slip)</span><input type="text" data-r="dedCats.${i}.label" value="${esc(x.label||'')}"></label><label class="lbl" style="max-width:230px"><span>Each time it happens</span><select data-r="dedCats.${i}.type">${opts([['amount','Cut a fixed amount'],['days','Cut days of salary']],x.type)}</select></label><label class="lbl" style="max-width:130px"><span>${x.type==='days'?'Days':'Amount'}</span><input type="number" step="any" inputmode="decimal" data-r="dedCats.${i}.value" value="${esc(x.value??0)}"></label>${del('dedCats',i)}</div>`).join('')||'<span class="muted small">None yet.</span>'}</div></div>
   <div class="card"><h3>Work from home</h3><div class="grid3">${t('Paid percent of total salary on work-from-home days','wfhPercent','number')}</div><p class="muted small" style="margin:8px 0 0">Add work-from-home dates on each Staff record (a date range, with a different percent if needed). Those days are paid at this percent and attendance is not checked. A vacation takes priority.</p></div>
@@ -1590,7 +1582,7 @@ function viewRules(){
 
 /* ----- slip designer ----- */
 const SEC_NAMES={employee:'Employee details',structure:'Salary structure boxes',particulars:'Salary particulars',tables:'Additions and deductions',net:'Totals box',words:'Amount in words',status:'Status line',notes:'Notes text',sign:'Signatures'};
-const LABEL_FIELDS=[['fsPeriod','Final slip: heading'],['fsJoined','Final slip: joining date'],['fsLastDay','Final slip: last working day'],['fsService','Final slip: service period'],['fsGross','Final slip: total dues'],['fsNet','Final slip: net settlement'],['finalSalary','Final slip: salary line'],['dedLeft','Deduction row: after last working day'],['particulars','Salary particulars heading'],['additions','Additions heading'],['deductions','Deductions heading'],['colMonth','Additions: month column'],['colAmount','Amount column'],['colDetail','Deductions: detail column'],['totalAdditions','Total additions row'],['totalDeductions','Total deductions row'],['dedLeave','Deduction row: leave days'],['dedHalf','Deduction row: half-day cut'],['dedLate','Deduction row: late cut'],['dedEarly','Deduction row: early leaving'],['dedPrejoin','Deduction row: before joining'],['dedVacation','Deduction row: vacation days'],['boxGross','Totals box 1'],['boxDed','Totals box 2'],['boxNet','Totals box 3 (net)'],['words','In words label'],['status','Status label'],['notesTitle','Notes heading'],['rounding','Rounding line'],['approved','Signature 1'],['received','Signature 2'],['nameLbl','Name label'],['sigLbl','Signature and date label'],['department','Department label'],['lvPeriod','Leave slip: heading'],['lvFrom','Leave slip: from'],['lvTo','Leave slip: to'],['lvDays','Leave slip: days'],['lvRate','Leave slip: per day'],['lvAmount','Leave slip: amount']];
+const LABEL_FIELDS=[['fsPeriod','Final slip: heading'],['fsJoined','Final slip: joining date'],['fsLastDay','Final slip: last working day'],['fsService','Final slip: service period'],['fsGross','Final slip: total dues'],['fsNet','Final slip: net settlement'],['finalSalary','Final slip: salary line'],['dedLeft','Deduction row: after last working day'],['particulars','Salary particulars heading'],['additions','Additions heading'],['deductions','Deductions heading'],['colMonth','Additions: month column'],['colAmount','Amount column'],['colDetail','Deductions: detail column'],['totalAdditions','Total additions row'],['totalDeductions','Total deductions row'],['dedLeave','Deduction row: leave days'],['dedHalf','Deduction row: half-day cut'],['dedLate','Deduction row: late cut'],['dedEarly','Deduction row: early leaving'],['dedPrejoin','Deduction row: before joining'],['dedVacation','Deduction row: vacation days'],['boxGross','Totals box 1'],['boxDed','Totals box 2'],['boxNet','Totals box 3 (net)'],['words','In words label'],['status','Status label'],['notesTitle','Notes heading'],['approved','Signature 1'],['received','Signature 2'],['nameLbl','Name label'],['sigLbl','Signature and date label'],['department','Department label'],['lvPeriod','Leave slip: heading'],['lvFrom','Leave slip: from'],['lvTo','Leave slip: to'],['lvDays','Leave slip: days'],['lvRate','Leave slip: per day'],['lvAmount','Leave slip: amount']];
 function designList(path,arr,note){
   return `<div class="stack" style="gap:8px">${arr.map((f,i)=>`<div class="inl" style="align-items:center"><label class="cb" title="Show on slip"><input type="checkbox" data-r="${path}.${i}.show" data-bool="1" ${f.show!==false?'checked':''}></label><label class="lbl" style="min-width:160px"><span>Name</span><input type="text" data-r="${path}.${i}.label" value="${esc(f.label)}"></label>${f.key==='custom'?`<label class="lbl"><span>Text</span><input type="text" data-r="${path}.${i}.value" value="${esc(f.value||'')}"></label>`:`<span class="muted small" style="min-width:90px">${esc(f.key)}</span>`}<button class="btn sm" data-act="moveItem" data-v="${path}:${i}:-1" ${i?'':'disabled'} aria-label="Move up">↑</button><button class="btn sm" data-act="moveItem" data-v="${path}:${i}:1" ${i<arr.length-1?'':'disabled'} aria-label="Move down">↓</button><button class="btn sm bad" data-act="delItem" data-v="${path}:${i}" ${f.std?'disabled':''}>Delete</button></div>`).join('')}<div class="row"><button class="btn sm" data-act="addItem" data-v="${path}">Add custom ${note}</button></div></div>`;
 }
