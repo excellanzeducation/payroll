@@ -54,7 +54,7 @@ main{padding-block:20px 56px}
 .stack{display:grid;gap:16px}
 .lbl{display:grid;gap:4px;font-size:12px;color:var(--muted);font-weight:500;min-width:0}
 .lbl>span{letter-spacing:.02em}
-input[type=text],input[type=tel],input[type=number],input[type=date],input[type=time],select,textarea{width:100%;min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:8px 10px;color:var(--ink)}
+input[type=text],input[type=tel],input[type=email],input[type=number],input[type=date],input[type=time],select,textarea{width:100%;min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:8px 10px;color:var(--ink)}
 input[disabled],select[disabled]{opacity:.55;cursor:not-allowed}
 input[type=checkbox]{width:16px;height:16px;accent-color:var(--gold-fill)}
 textarea{min-height:90px;resize:vertical;font-family:ui-monospace,Menlo,monospace;font-size:12px}
@@ -102,6 +102,26 @@ table.t tr.st-half td{background:rgba(232,116,42,.07)}table.t tr.st-absent td{ba
 .grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
 .split{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:18px;align-items:start}
 @media (max-width:980px){.split{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:640px){
+ body{font-size:15px}
+ .wrap{padding-left:max(12px,env(safe-area-inset-left,0px));padding-right:max(12px,env(safe-area-inset-right,0px))}
+ .sync{display:none}.logo{max-height:56px;width:auto;max-width:100%}
+ .tab{padding:10px 12px}
+ .row{gap:8px}.row>.lbl,.row>label.lbl{flex:1 1 100%}
+ .row>.btn,.row>a.btn,.row>label.btn{flex:1 1 calc(50% - 8px);text-align:center;justify-content:center}
+ .grid2,.grid3{grid-template-columns:minmax(0,1fr)!important}
+ .inl>.lbl{flex:1 1 100%;max-width:none!important;min-width:0}
+ .inl>.btn{flex:1 1 auto}
+ .btn{padding:11px 14px;min-height:42px}.btn.sm{padding:9px 12px;min-height:38px}
+ input[type=text],input[type=tel],input[type=email],input[type=number],input[type=date],input[type=time],select,textarea{font-size:16px;padding:10px}
+ .card{padding:14px}.ruleblock{padding:10px}
+ .paper{padding:6px}
+ .strip{gap:4px 14px}
+ .chips .chip{flex:1 1 calc(50% - 8px)}
+ table.t th,table.t td{padding:7px 8px}
+ .cards{grid-template-columns:minmax(0,1fr)!important}
+ #modal .card{width:100%!important;max-width:none!important;border-radius:0!important;margin:0!important}
+}
 .paper{overflow-x:auto;padding:16px;background:#CFCCC2;border-radius:10px}
 :root[data-theme="dark"] .paper{background:#26241E}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .paper{background:#26241E}}
@@ -277,8 +297,8 @@ const DEFAULT_SLIP=()=>({
 });
 const DEFAULT_RULES=()=>({
   company:{approverName:'MR. ANSARI EBRAHIM KUTTY',approverTitle:'CEO',footer:'Excellanz Star Management Consultancies L.L.C'},
-  cycleStartDay:21,cycleEndDay:20,payDays:30,leaveSalaryBase:'basic',leaveFormula:'basic / pay_days * days',wfhPercent:60,finalFrom:'monthStart',dedCats:[],sheetUrl:'',slip:DEFAULT_SLIP(),slipLeave:null,slipFinal:null,
-  whatsappText:'Dear {name}, please find your {type} for {month}. Net amount: {cur} {net}. Regards, {company}',
+  cycleStartDay:21,cycleEndDay:20,payDays:30,roundNet:'nearest',autoShare:{on:false,whatsapp:true,email:true},leaveSalaryBase:'basic',leaveFormula:'basic / pay_days * days',wfhPercent:60,finalFrom:'monthStart',dedCats:[],sheetUrl:'',slip:DEFAULT_SLIP(),slipLeave:null,slipFinal:null,
+  emailSubject:'{type} - {month}',whatsappText:'Dear {name}, please find your {type} for {month}. Net amount: {cur} {net}. Regards, {company}',
   shifts:[
     {id:'sh1',name:'Monday to Friday',days:[1,2,3,4,5],start:'09:50',end:'19:00',countryId:'',lateUntil:'10:45',lateAction:'half',leavePaid:0,firstHalfFrom:'14:00',firstLeaveFrom:'19:00',halfFrom:'14:00',halfTo:'18:59'},
     {id:'sh2',name:'Saturday',days:[6],start:'09:50',end:'14:00',countryId:'',lateUntil:'10:45',lateAction:'cut',leavePaid:0.5,firstHalfFrom:'',firstLeaveFrom:'',halfFrom:'12:00',halfTo:'13:59'}
@@ -354,6 +374,9 @@ function normalizeRules(r){
   out.shifts=out.shifts.map(sh=>Object.assign({validFrom:'',validTo:'',timing:[]},sh,{timing:Array.isArray(sh.timing)?sh.timing:[]}));
   out.countries=out.countries.map(c=>Object.assign({},c,{dialCode:c.dialCode!=null&&c.dialCode!==''?c.dialCode:(c.id==='ae'||/emirates/i.test(c.name||'')?'971':'')}));
   if(!Array.isArray(out.dedCats))out.dedCats=[];
+  out.autoShare=Object.assign({on:false,whatsapp:true,email:true},r.autoShare||{});
+  if(!r.roundNet)out.roundNet='nearest';
+  if(!out.emailSubject)out.emailSubject='{type} - {month}';
   if(!out.leaveFormula)out.leaveFormula='basic / pay_days * days';
   if(out.wfhPercent==null||out.wfhPercent==='')out.wfhPercent=60;
   if(!out.whatsappText)out.whatsappText=DEFAULT_RULES().whatsappText;
@@ -584,6 +607,17 @@ function slipLines(rules,staff){
   const d=deptOf(rules,staff);
   return {dept:d,add:(rules.addLines||[]).concat(d?d.addLines||[]:[]),ded:(rules.dedLines||[]).concat(d?d.dedLines||[]:[]),parts:d?d.particulars||[]:[]};
 }
+/* Rounds the net amount to a whole number by adding a 'Rounding off' line, so the slip still adds up. */
+function applyRounding(rules,adds,deds,base){
+  const mode=rules.roundNet||'nearest';
+  if(mode==='off')return;
+  const raw=round2(base+adds.reduce((s,x)=>s+x.amount,0)-deds.reduce((s,x)=>s+x.amount,0));
+  const t=mode==='up'?Math.ceil(raw-1e-9):mode==='down'?Math.floor(raw+1e-9):Math.round(raw);
+  const d=round2(t-raw);
+  if(!d)return;
+  const label=(rules.slip&&rules.slip.labels&&rules.slip.labels.rounding)||'Rounding off';
+  if(d>0)adds.push({label,month:'',amount:d,rounding:true});else deds.push({label,detail:'',amount:-d,rounding:true});
+}
 /* ---------- one month for one person ---------- */
 function calcMonth(staff,ym,rules,punchDays,entry,opts){
   entry=entry||{};opts=opts||{};
@@ -677,6 +711,7 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
     else v=String(p.value==null?'':p.value);
     return {label:p.label||'',value:v};
   }).filter(p=>p.label);
+  if(!opts.range)applyRounding(rules,adds,deds,total);
   const addTotal=round2(adds.reduce((s,x)=>s+x.amount,0));
   const dedTotal=round2(deds.reduce((s,x)=>s+x.amount,0));
   const gross=round2(total+addTotal);
@@ -723,6 +758,7 @@ function calcFinal(staff,rules,punchDays,entry){
   if(st.includeSalary!==false)adds.push({label:(LB.finalSalary||'Salary up to last working day')+' ('+fmtD(fr.from)+' - '+fmtD(fr.to)+')',month:'',amount:mc.net});
   (st.adds||[]).forEach(x=>adds.push({label:x.label||'Addition',month:'',amount:round2(num(x.amount))}));
   (st.deds||[]).forEach(x=>deds.push({label:x.label||'Deduction',detail:'',amount:round2(num(x.amount))}));
+  applyRounding(rules,adds,deds,0);
   const addTotal=round2(adds.reduce((a,x)=>a+x.amount,0)),dedTotal=round2(deds.reduce((a,x)=>a+x.amount,0));
   const gross=round2(addTotal),net=round2(gross-dedTotal);
   const sl=slipLines(rules,staff);
@@ -742,6 +778,7 @@ function calcLeave(staff,vac,rules){
   }
   const adds=(vac.adds||[]).map(x=>({label:x.label||'Addition',amount:round2(num(x.amount))}));
   const deds=(vac.deds||[]).map(x=>({label:x.label||'Deduction',amount:round2(num(x.amount))}));
+  applyRounding(rules,adds,deds,amount);
   const addTotal=round2(adds.reduce((a,x)=>a+x.amount,0)),dedTotal=round2(deds.reduce((a,x)=>a+x.amount,0));
   const gross=round2(amount+addTotal),net=round2(gross-dedTotal);
   const sl=slipLines(rules,staff);
@@ -1058,11 +1095,16 @@ function render(){
   if(!U.loaded){v.innerHTML='<div class="muted">Loading payroll…</div>';return}
   const f={payroll:viewPayroll,slip:viewSlip,archive:viewArchive,attendance:viewAttendance,staff:viewStaff,import:viewImport,design:viewDesign,rules:viewRules,data:viewData}[U.tab];
   const sy=window.scrollY;
-  v.innerHTML=f();
+  v.innerHTML=shareBar()+f();
   window.scrollTo(0,sy);
   renderModal();
+  fitSlips();
   Persist.setSync();
 }
+function fitSlips(){
+  document.querySelectorAll('.paper').forEach(pp=>{const sw=pp.querySelector('.sheetwrap');if(!sw)return;const z=Math.min(1,(pp.clientWidth-(window.innerWidth<=640?12:32))/794);sw.style.zoom=z<0.995?String(z):''});
+}
+window.addEventListener('resize',fitSlips);
 function emptyStaff(){
   return `<div class="empty"><h2>Add your first staff member</h2><p>Each staff record keeps the country, salary details, joining date, branch, machine ID and photo. When you pick a name on the salary slip, everything fills in automatically.</p><div class="row" style="justify-content:center"><button class="btn pri" data-act="addStaff">Add staff</button><button class="btn" data-act="sample">Try with 3 sample staff</button></div></div>`;
 }
@@ -1246,9 +1288,8 @@ function waUrl(s,m){
   return 'https://wa.me/'+d+'?text='+encodeURIComponent(fillTokens(S.rules.whatsappText,m));
 }
 function waBtn(s,m){
-  const u=waUrl(s,m);
-  const tip='Opens WhatsApp with the message ready. Download the PDF first and attach it in the chat.';
-  return u?`<a class="btn wa" href="${esc(u)}" target="_blank" rel="noopener" title="${esc(tip)}">Share on WhatsApp</a>`:`<button class="btn wa" data-act="noPhone" title="Add the WhatsApp number on the Staff record">Share on WhatsApp</button>`;
+  CUR={s,m};
+  return `<button class="btn wa" data-act="shareNow" title="Saves the PDF, then opens WhatsApp and email with the message ready">Share slip (WhatsApp / email)</button>`;
 }
 function slipTypeSel(s){
   const v=(s.vacations||[]).filter(x=>x.from&&x.to);
@@ -1398,7 +1439,7 @@ function renderModal(){
    <div class="grid2">${f('Employee name','name')}${f('Designation','designation')}${f('Branch','branch')}
    <label class="lbl"><span>Department (sets the slip template)</span><select data-d="deptId">${opts([['','No department'],...S.rules.departments.map(x=>[x.id,x.name])],d.deptId||'')}</select></label>
    <label class="lbl"><span>Country (sets currency and late cut)</span><select data-d="countryId">${opts(cOpts,d.countryId||S.rules.countries[0].id)}</select></label>
-   ${f('Date of joining','joiningDate','date')}${f('Employee no.','empNo')}${f('Machine ID (punch ID)','punchId')}${f('WhatsApp number (with or without country code)','phone','tel')}</div>
+   ${f('Date of joining','joiningDate','date')}${f('Employee no.','empNo')}${f('Machine ID (punch ID)','punchId')}${f('WhatsApp number (with or without country code)','phone','tel')}${f('Email address','email','email')}</div>
    <div class="sep"></div>
    <div class="grid2">${f('Basic salary ('+esc(cur)+')','basic','number')}${f('Other allowances ('+esc(cur)+')','allowances','number')}${f('Accommodation ('+esc(cur)+')','accommodation','number')}${f('Incremented salary ('+esc(cur)+')','incremented','number')}${f('Last incremented date','lastIncDate','date')}${f('Last incremented amount ('+esc(cur)+')','lastIncAmount','number')}</div>
    <p class="muted small" style="margin:8px 0 0">Total salary = basic + allowances + accommodation + incremented salary: <b>${esc(cur)} ${money(salaryTotal(d))}</b></p>
@@ -1490,8 +1531,12 @@ function viewRules(){
   };
   const shifts=[['','All countries (default)'],...R.countries.map(c=>[c.id,c.name])].map(([cid,cn])=>{
     const idx=R.shifts.map((_,i)=>i).filter(i=>(R.shifts[i].countryId||'')===cid);
-    if(cid&&!idx.length)return `<div><div class="cardhead"><h4 style="margin:0;font-size:14px">${esc(cn)}</h4><button class="btn sm" data-act="countryShifts" data-v="${esc(cid)}">Give this country its own shifts</button></div><p class="muted small" style="margin:0">Uses the default shifts for all countries.</p></div>`;
-    return `<div><div class="cardhead"><h4 style="margin:0;font-size:14px">${esc(cn)}</h4><div class="row"><button class="btn sm" data-act="addShiftFor" data-v="${esc(cid)}">Add shift</button><button class="btn sm" data-act="addSeason" data-v="${esc(cid)}">Add special period (Ramadan etc.)</button></div></div><div class="stack" style="gap:12px">${idx.map(i=>shiftBlock(R.shifts[i],i)).join('')||'<p class="muted small" style="margin:0">No shifts.</p>'}</div></div>`;
+    const open=!!(U.shOpen||{})[cid||'_'];
+    const covered=[1,2,3,4,5,6,0].filter(d=>idx.some(i=>(R.shifts[i].days||[]).includes(d))).map(d=>WEEKDAYS[d]).join(', ');
+    const tg2=`<button class="btn sm" data-act="togGrp" data-v="${esc(cid||'_')}">${open?'Minimize':'Expand'}</button>`;
+    if(!open)return `<div><div class="cardhead"><h4 style="margin:0;font-size:14px">${esc(cn)} <span class="muted small">\u00b7 ${idx.length?idx.length+(idx.length===1?' shift':' shifts')+' \u00b7 works '+esc(covered||'no days'):'uses the default shifts'}</span></h4>${tg2}</div></div>`;
+    if(cid&&!idx.length)return `<div><div class="cardhead"><h4 style="margin:0;font-size:14px">${esc(cn)}</h4><div class="row">${tg2}<button class="btn sm" data-act="countryShifts" data-v="${esc(cid)}">Give this country its own shifts</button></div></div><p class="muted small" style="margin:0">Uses the default shifts for all countries.</p></div>`;
+    return `<div><div class="cardhead"><h4 style="margin:0;font-size:14px">${esc(cn)}</h4><div class="row">${tg2}<button class="btn sm" data-act="addShiftFor" data-v="${esc(cid)}">Add shift</button><button class="btn sm" data-act="addSeason" data-v="${esc(cid)}">Add special period (Ramadan etc.)</button></div></div><div class="stack" style="gap:12px">${idx.map(i=>shiftBlock(R.shifts[i],i)).join('')||'<p class="muted small" style="margin:0">No shifts.</p>'}</div></div>`;
   }).join('<div class="sep"></div>');
   const PRESETS=[['sa','Saudi Arabia','SAR','966'],['om','Oman','OMR','968'],['bh','Bahrain','BHD','973'],['kw','Kuwait','KWD','965'],['qa','Qatar','QAR','974'],['ae','United Arab Emirates','AED','971']];
   const presetBtns=PRESETS.filter(x=>!R.countries.some(c=>c.name===x[1])).map(x=>`<button class="btn sm" data-act="addPreset" data-v="${x[0]}">Add ${esc(x[1])} (${x[2]})</button>`).join('');
@@ -1530,6 +1575,8 @@ function viewRules(){
    ${R.earlyMode==='hourly'?t('Early leaving grace (minutes)','earlyGraceMin','number'):''}
    ${t('Ignore double punches within (minutes)','dupMinutes','number')}</div>
    <p class="muted small" style="margin:8px 0 0">Weekday example: first punch by 9:50 AM and last at 7:00 PM or later is a full day; 9:51 to 10:45 AM is the late cut; after 10:45 AM is a half day, or a full day cut if the last punch is before 7:00 PM; after 2:00 PM follows the same rule; after 7:00 PM is a full day cut. On Saturday a first punch after 10:45 AM is also just the late cut. On time with the last punch in the half-day window is a half day. Late (up to 10:45) with a last punch in the window gets the late cut plus a half day. Hour basis turns the late cut and/or early leaving into hourly amounts (daily rate ÷ shift hours).</p></div>
+  <div class="card"><h3>Net salary rounding</h3><div class="grid3"><label class="lbl"><span>Round the net salary</span><select data-r="roundNet">${opts([['nearest','To the nearest whole number'],['up','Up to the next whole number'],['down','Down to the whole number'],['off','Do not round']],R.roundNet||'nearest')}</select></label></div><p class="muted small" style="margin:8px 0 0">The difference prints as a "Rounding off" line so the slip still adds up. Applies to monthly, leave and final settlement slips. Slips already approved keep their figures until you refresh them.</p></div>
+  <div class="card"><div class="cardhead"><h3>Sharing on approval</h3></div><div class="stack" style="gap:10px"><label class="cb"><input type="checkbox" data-r="autoShare.on" data-bool="1" ${R.autoShare.on?'checked':''}> When a slip is set to Approved, prepare it to share with the staff member straight away</label><div class="row">${[['whatsapp','WhatsApp'],['email','Email']].map(([k,l])=>`<label class="cb"><input type="checkbox" data-r="autoShare.${k}" data-bool="1" ${R.autoShare[k]!==false?'checked':''}> ${l}</label>`).join('')}</div>${t('Email subject','emailSubject')}<p class="muted small" style="margin:0">On approval the PDF is saved and a share box appears with Open WhatsApp and Open email buttons already filled in with the staff member's number, address and message. A web page cannot send messages or attach files by itself, so you attach the saved PDF and press send. On a phone that supports it, the device share sheet attaches the PDF for you. Turn this off to share only when you press Share slip.</p></div></div>
   <div class="card"><div class="cardhead"><h3>Your own deduction categories</h3>${add('dedCats','Add category')}</div><p class="muted small" style="margin:0 0 12px">Extra kinds of cut, for example "Grace-time fine" or "Early-leave fine". Choose a category as the result of a timing rule in a shift, or pick it as an Override on a day in the Attendance tab. Each category prints as its own deduction row on the slip.</p><div class="stack" style="gap:10px">${(R.dedCats||[]).map((x,i)=>`<div class="inl"><label class="lbl"><span>Category name (printed on slip)</span><input type="text" data-r="dedCats.${i}.label" value="${esc(x.label||'')}"></label><label class="lbl" style="max-width:230px"><span>Each time it happens</span><select data-r="dedCats.${i}.type">${opts([['amount','Cut a fixed amount'],['days','Cut days of salary']],x.type)}</select></label><label class="lbl" style="max-width:130px"><span>${x.type==='days'?'Days':'Amount'}</span><input type="number" step="any" inputmode="decimal" data-r="dedCats.${i}.value" value="${esc(x.value??0)}"></label>${del('dedCats',i)}</div>`).join('')||'<span class="muted small">None yet.</span>'}</div></div>
   <div class="card"><h3>Work from home</h3><div class="grid3">${t('Paid percent of total salary on work-from-home days','wfhPercent','number')}</div><p class="muted small" style="margin:8px 0 0">Add work-from-home dates on each Staff record (a date range, with a different percent if needed). Those days are paid at this percent and attendance is not checked. A vacation takes priority.</p></div>
   <div class="card"><div class="cardhead"><h3>Departments and slip templates</h3>${add('departments','Add department')}</div><p class="muted small" style="margin:0 0 12px">Each department gets its own slip: extra salary particulars, additions and deductions that appear only for staff in that department. Choose a department on each Staff record.</p><div class="stack" style="gap:12px">${deptCards}</div></div>
@@ -1543,7 +1590,7 @@ function viewRules(){
 
 /* ----- slip designer ----- */
 const SEC_NAMES={employee:'Employee details',structure:'Salary structure boxes',particulars:'Salary particulars',tables:'Additions and deductions',net:'Totals box',words:'Amount in words',status:'Status line',notes:'Notes text',sign:'Signatures'};
-const LABEL_FIELDS=[['fsPeriod','Final slip: heading'],['fsJoined','Final slip: joining date'],['fsLastDay','Final slip: last working day'],['fsService','Final slip: service period'],['fsGross','Final slip: total dues'],['fsNet','Final slip: net settlement'],['finalSalary','Final slip: salary line'],['dedLeft','Deduction row: after last working day'],['particulars','Salary particulars heading'],['additions','Additions heading'],['deductions','Deductions heading'],['colMonth','Additions: month column'],['colAmount','Amount column'],['colDetail','Deductions: detail column'],['totalAdditions','Total additions row'],['totalDeductions','Total deductions row'],['dedLeave','Deduction row: leave days'],['dedHalf','Deduction row: half-day cut'],['dedLate','Deduction row: late cut'],['dedEarly','Deduction row: early leaving'],['dedPrejoin','Deduction row: before joining'],['dedVacation','Deduction row: vacation days'],['boxGross','Totals box 1'],['boxDed','Totals box 2'],['boxNet','Totals box 3 (net)'],['words','In words label'],['status','Status label'],['notesTitle','Notes heading'],['approved','Signature 1'],['received','Signature 2'],['nameLbl','Name label'],['sigLbl','Signature and date label'],['department','Department label'],['lvPeriod','Leave slip: heading'],['lvFrom','Leave slip: from'],['lvTo','Leave slip: to'],['lvDays','Leave slip: days'],['lvRate','Leave slip: per day'],['lvAmount','Leave slip: amount']];
+const LABEL_FIELDS=[['fsPeriod','Final slip: heading'],['fsJoined','Final slip: joining date'],['fsLastDay','Final slip: last working day'],['fsService','Final slip: service period'],['fsGross','Final slip: total dues'],['fsNet','Final slip: net settlement'],['finalSalary','Final slip: salary line'],['dedLeft','Deduction row: after last working day'],['particulars','Salary particulars heading'],['additions','Additions heading'],['deductions','Deductions heading'],['colMonth','Additions: month column'],['colAmount','Amount column'],['colDetail','Deductions: detail column'],['totalAdditions','Total additions row'],['totalDeductions','Total deductions row'],['dedLeave','Deduction row: leave days'],['dedHalf','Deduction row: half-day cut'],['dedLate','Deduction row: late cut'],['dedEarly','Deduction row: early leaving'],['dedPrejoin','Deduction row: before joining'],['dedVacation','Deduction row: vacation days'],['boxGross','Totals box 1'],['boxDed','Totals box 2'],['boxNet','Totals box 3 (net)'],['words','In words label'],['status','Status label'],['notesTitle','Notes heading'],['rounding','Rounding line'],['approved','Signature 1'],['received','Signature 2'],['nameLbl','Name label'],['sigLbl','Signature and date label'],['department','Department label'],['lvPeriod','Leave slip: heading'],['lvFrom','Leave slip: from'],['lvTo','Leave slip: to'],['lvDays','Leave slip: days'],['lvRate','Leave slip: per day'],['lvAmount','Leave slip: amount']];
 function designList(path,arr,note){
   return `<div class="stack" style="gap:8px">${arr.map((f,i)=>`<div class="inl" style="align-items:center"><label class="cb" title="Show on slip"><input type="checkbox" data-r="${path}.${i}.show" data-bool="1" ${f.show!==false?'checked':''}></label><label class="lbl" style="min-width:160px"><span>Name</span><input type="text" data-r="${path}.${i}.label" value="${esc(f.label)}"></label>${f.key==='custom'?`<label class="lbl"><span>Text</span><input type="text" data-r="${path}.${i}.value" value="${esc(f.value||'')}"></label>`:`<span class="muted small" style="min-width:90px">${esc(f.key)}</span>`}<button class="btn sm" data-act="moveItem" data-v="${path}:${i}:-1" ${i?'':'disabled'} aria-label="Move up">↑</button><button class="btn sm" data-act="moveItem" data-v="${path}:${i}:1" ${i<arr.length-1?'':'disabled'} aria-label="Move down">↓</button><button class="btn sm bad" data-act="delItem" data-v="${path}:${i}" ${f.std?'disabled':''}>Delete</button></div>`).join('')}<div class="row"><button class="btn sm" data-act="addItem" data-v="${path}">Add custom ${note}</button></div></div>`;
 }
@@ -1562,7 +1609,7 @@ function viewDesign(){
   const t=(label,path,type='text')=>`<label class="lbl"><span>${label}</span><input type="${type}" data-r="${path}" value="${esc(getPath(R,path)??'')}"></label>`;
   return `<div class="row" style="margin-bottom:14px">${staffSel()}${monthSel()}<label class="lbl"><span>Design for (and preview)</span><select data-u="prev">${opts([['month','Monthly salary slip'],['leave','Leave salary slip'],['final','Final settlement slip']],U.prev)}</select></label>${DP!=='slip'?'<button class="btn" data-act="copyDesign" title="Replace this design with a copy of the monthly slip design">Copy the monthly design here</button>':''}<span class="muted small" style="align-self:center">Each slip type has its own design. Changes save automatically.</span></div>
   <div class="split"><div class="stack">
-   <div class="card"><h3>Logo and header</h3><div style="background:${esc(D.headBg||'#0A0A09')};padding:6px 10px;border-radius:6px;margin-bottom:10px"><img alt="Current slip logo" src="${esc(D.logo||LOGO)}" style="display:block;max-height:90px;margin-inline:auto"></div>
+   <div class="card"><h3>Logo and header</h3><div style="background:${esc(D.headBg||'#0A0A09')};padding:6px 10px;border-radius:6px;margin-bottom:10px"><img alt="Current slip logo" src="${esc(D.logo||LOGO)}" style="display:block;max-height:90px;max-width:100%;height:auto;object-fit:contain;margin-inline:auto"></div>
     <div class="row"><label class="btn pri" style="cursor:pointer">Upload new logo<input type="file" accept="image/*" data-file="logo" hidden></label>${D.logo?'<button class="btn" data-act="resetLogo">Use the Excellanz logo</button>':''}<label class="lbl"><span>Header background colour</span><input type="color" data-r="${DP}.headBg" value="${esc(D.headBg||'#0A0A09')}"></label>${tg('Show the header',DP+'.showLogo',D.showLogo!==false)}</div>
     <p class="muted small" style="margin:8px 0 0">A wide logo (about 3:1) works best. Transparent logos are placed on the header colour. Choose the colour first, then upload. Paid slips keep showing the current logo.</p></div>
    <div class="card"><h3>Look and wording</h3><div class="grid2">${DP==='slip'?t('Slip title',DP+'.title')+t('Text before the month',DP+'.monthPrefix'):DP==='slipLeave'?t('Leave salary slip title',DP+'.leaveTitle'):t('Final settlement slip title',DP+'.finalTitle')}
@@ -1603,9 +1650,58 @@ function viewData(){
 
 /* ---------------- slip downloads ---------------- */
 const slipName=()=>{const el=$('#slip');return (el&&el.dataset.fname)||'Salary-Slip'};
+async function slipPdfBlob(){
+  const el=$('#slip');if(!el)return null;
+  if(!window.html2canvas||!window.jspdf){toast('The PDF tool did not load. Use "Download printable HTML" instead.');return null}
+  try{
+    if(document.fonts&&document.fonts.ready)await document.fonts.ready;
+    const sw=el.closest('.sheetwrap'),oz=sw?sw.style.zoom:'';if(sw)sw.style.zoom='';
+    let canvas;try{canvas=await html2canvas(el,{scale:2,backgroundColor:'#ffffff',useCORS:false,logging:false})}finally{if(sw)sw.style.zoom=oz}
+    const {jsPDF}=window.jspdf;
+    const pdf=new jsPDF({unit:'pt',format:'a4'});
+    const W=595.28,H=841.89;
+    let w=W,h=canvas.height*W/canvas.width;
+    if(h>H){w=W*H/h;h=H}
+    pdf.addImage(canvas.toDataURL('image/jpeg',0.95),'JPEG',(W-w)/2,0,w,h);
+    return pdf.output('blob');
+  }catch(e){return null}
+}
+let CUR=null;
+async function shareSlip(s,m){
+  if(!s||!m)return;
+  toast('Preparing the PDF to share…');
+  const blob=await slipPdfBlob();
+  if(!blob){toast('Could not create the PDF. Use Download printable HTML instead.');return}
+  const text=fillTokens(S.rules.whatsappText,m);
+  try{
+    const file=new File([blob],slipName()+'.pdf',{type:'application/pdf'});
+    if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],text,title:slipName()});toast('Shared.');return}
+  }catch(e){if(e&&e.name==='AbortError')return}
+  const ok=await saveFile(slipName()+'.pdf',blob);
+  const subj=fillTokens(S.rules.emailSubject||'{type} - {month}',m);
+  U.share={name:s.name,wa:waUrl(s,m),email:String(s.email||'').trim(),mail:String(s.email||'').trim()?'mailto:'+encodeURIComponent(String(s.email).trim()).replace(/%40/g,'@')+'?subject='+encodeURIComponent(subj)+'&body='+encodeURIComponent(text):'',saved:!!ok,file:slipName()+'.pdf'};
+  render();window.scrollTo(0,0);
+}
+function afterApprove(id){
+  if(!S.rules.autoShare||!S.rules.autoShare.on)return;
+  setTimeout(()=>{const sn=S.slips[id];if(!sn)return;shareSlip(S.staff[sn.staffId],snapModel(sn))},600);
+}
+function shareBar(){
+  const x=U.share;if(!x)return '';
+  const A=S.rules.autoShare||{};
+  return `<div class="note" style="margin-bottom:14px"><b>Share the slip with ${esc(x.name)}</b><div class="small" style="margin:4px 0 8px">${x.saved?'The PDF <b>'+esc(x.file)+'</b> was saved. ':''}Attach it in the message. This page cannot attach files or send messages by itself.</div><div class="row">${x.wa&&A.whatsapp!==false?`<a class="btn wa" href="${esc(x.wa)}" target="_blank" rel="noopener">Open WhatsApp</a>`:(A.whatsapp!==false?'<span class="muted small">No WhatsApp number on the Staff record.</span>':'')}${x.mail&&A.email!==false?`<a class="btn" href="${esc(x.mail)}" target="_blank" rel="noopener">Open email</a><span class="small">${esc(x.email)}</span>`:(A.email!==false?'<span class="muted small">No email on the Staff record.</span>':'')}<button class="btn sm" data-act="closeShare">Close</button></div></div>`;
+}
 async function downloadPdf(){
   const el=$('#slip');if(!el)return;
-  if(!window.html2canvas||!window.jspdf){toast('The PDF tool did not load. Use "Download printable HTML" instead.');return}
+  toast('Preparing PDF…');
+  try{
+    const blob=await slipPdfBlob();if(!blob)return;
+    const ok=await saveFile(slipName()+'.pdf',blob);
+    if(ok)toast('PDF ready.');
+  }catch(e){toast('Could not create the PDF. Use "Download printable HTML" instead.')}
+}
+async function downloadPdfOld(){
+  const el=$('#slip');if(!el)return;
   toast('Preparing PDF…');
   try{
     if(document.fonts&&document.fonts.ready)await document.fonts.ready;
@@ -1812,7 +1908,7 @@ document.addEventListener('click',ev=>{
       d.vacations=(d.vacations||[]).filter(v=>v.from&&v.to&&v.to>=v.from);
       d.wfh=(d.wfh||[]).filter(v=>v.from&&v.to&&v.to>=v.from);
       if(d.permissions&&!d.permissions.length)delete d.permissions;if(d.wfh&&!d.wfh.length)delete d.wfh;
-      if(!String(d.phone||'').trim())delete d.phone;
+      if(!String(d.phone||'').trim())delete d.phone;if(!String(d.email||'').trim())delete d.email;
       const isNew=d._new;delete d._new;
       S.staff[d.id]=clone(d);Persist.put('staff',d.id);
       if(isNew&&!U.staffId)U.staffId=d.id;
@@ -1822,6 +1918,9 @@ document.addEventListener('click',ev=>{
       {const id=U.draft.id;Persist.del('staff',id);Persist.del('punches',id);Persist.del('months',id);U.confirm=null;U.modal=null;U.draft=null;if(U.staffId===id)U.staffId=null;toast('Staff deleted.');render()}break;
     case 'sample':loadSample();break;
     case 'rmSample':Object.values(S.staff).filter(s=>s.sample).forEach(s=>{Persist.del('staff',s.id);Persist.del('punches',s.id);Persist.del('months',s.id);Object.keys(S.slips).filter(k=>S.slips[k].staffId===s.id).forEach(k=>Persist.del('slips',k))});U.staffId=null;toast('Sample staff removed.');render();break;
+    case 'shareNow':if(CUR)shareSlip(CUR.s,CUR.m);break;
+    case 'closeShare':U.share=null;render();break;
+    case 'togGrp':U.shOpen=U.shOpen||{};U.shOpen[v]=!U.shOpen[v];render();break;
     case 'noPhone':toast('Add the staff member\'s WhatsApp number on the Staff record first.');break;
     case 'attF':U.attF=v;render();break;
     case 'pdf':downloadPdf();break;
@@ -1830,12 +1929,12 @@ document.addEventListener('click',ev=>{
     case 'addExtra':{const e=ensureEntry(U.staffId,U.ym);(e.extra=e.extra||[]).push({kind:'ded',label:'',amount:''});Persist.put('months',U.staffId);render();break}
     case 'delExtra':{const e=ensureEntry(U.staffId,U.ym);e.extra.splice(+v,1);Persist.put('months',U.staffId);render();break}
     case 'refreshSnap':{const s=S.staff[U.staffId],id=slipId(U.staffId,U.ym),old=S.slips[id];if(!s||!old)break;const n=makeSnap(s,U.ym,calc(s,U.ym),getEntry(s.id,U.ym));n.paidAt=old.paidAt;S.slips[id]=n;Persist.put('slips',id);toast('Paid slip updated with the current lines and rules.');render();break}
-    case 'countryShifts':{
+    case 'countryShifts':{U.shOpen=U.shOpen||{};U.shOpen[v]=true;
       const base=R.shifts.filter(sh=>!sh.countryId);
       (base.length?base:[TPL.shifts()]).forEach(sh=>R.shifts.push(Object.assign(clone(sh),{id:'sh'+uid(),countryId:v})));
       Persist.put('rules');toast('Added a copy of the default shifts for this country. Edit its days and times below.');render();break}
-    case 'addShiftFor':R.shifts.push(Object.assign(TPL.shifts(),{countryId:v}));Persist.put('rules');render();break;
-    case 'addSeason':{
+    case 'addShiftFor':U.shOpen=U.shOpen||{};U.shOpen[v||'_']=true;R.shifts.push(Object.assign(TPL.shifts(),{countryId:v}));Persist.put('rules');render();break;
+    case 'addSeason':{U.shOpen=U.shOpen||{};U.shOpen[v||'_']=true;
       const grp=R.shifts.filter(sh=>(sh.countryId||'')===v&&!sh.validFrom&&!sh.validTo);
       const t0=ymd(new Date()),t1=ymd(new Date(Date.now()+29*864e5));
       (grp.length?grp:[TPL.shifts()]).forEach(sh=>R.shifts.push(Object.assign(clone(sh),{id:'sh'+uid(),name:'Special period: '+sh.name,countryId:v,validFrom:t0,validTo:t1,timing:[]})));
@@ -1877,7 +1976,7 @@ document.addEventListener('change',ev=>{
     setPath(o,p,t.type==='checkbox'?t.checked:t.value);
     if(p==='status'){
       const id='fs_'+st.id;
-      if(t.value==='Paid'){const c=calcFinal(st,S.rules,(S.punches[st.id]||{}).days||{},getEntry(st.id,cycleYmFor(st.exitDate,S.rules)));S.slips[id]={type:'final',staffId:st.id,ym:c.ym,paidAt:new Date().toISOString(),cur:c.cur,staff:{name:st.name,designation:st.designation||'',branch:st.branch||'',joiningDate:st.joiningDate||'',empNo:st.empNo||'',basic:num(st.basic),incremented:num(st.incremented),allowances:num(st.allowances),accommodation:num(st.accommodation),lastIncDate:st.lastIncDate||'',lastIncAmount:num(st.lastIncAmount)},calc:c,notes:o.notes||'',company:clone(S.rules.company),design:designForSnap()};Persist.put('slips',id);toast('Marked as Approved. The final settlement is stored in Approved slips.')}
+      if(t.value==='Paid'){const c=calcFinal(st,S.rules,(S.punches[st.id]||{}).days||{},getEntry(st.id,cycleYmFor(st.exitDate,S.rules)));S.slips[id]={type:'final',staffId:st.id,ym:c.ym,paidAt:new Date().toISOString(),cur:c.cur,staff:{name:st.name,designation:st.designation||'',branch:st.branch||'',joiningDate:st.joiningDate||'',empNo:st.empNo||'',basic:num(st.basic),incremented:num(st.incremented),allowances:num(st.allowances),accommodation:num(st.accommodation),lastIncDate:st.lastIncDate||'',lastIncAmount:num(st.lastIncAmount)},calc:c,notes:o.notes||'',company:clone(S.rules.company),design:designForSnap()};Persist.put('slips',id);toast('Marked as Approved. The final settlement is stored in Approved slips.');afterApprove(id)}
       else if(S.slips[id]){Persist.del('slips',id);toast('Archived final settlement removed.')}
     }
     Persist.put('staff',st.id);render();return}
@@ -1886,7 +1985,7 @@ document.addEventListener('change',ev=>{
     const p=t.dataset.lv;setPath(vac,p,t.value);
     if(p==='status'){
       const id='lv_'+st.id+'_'+vac.id;
-      if(t.value==='Paid'){const c=calcLeave(st,vac,S.rules);S.slips[id]={type:'leave',staffId:st.id,vacId:vac.id,ym:vac.from.slice(0,7),paidAt:new Date().toISOString(),cur:c.cur,staff:{name:st.name,designation:st.designation||'',branch:st.branch||'',joiningDate:st.joiningDate||'',empNo:st.empNo||'',basic:num(st.basic),incremented:num(st.incremented),allowances:num(st.allowances),accommodation:num(st.accommodation),lastIncDate:st.lastIncDate||'',lastIncAmount:num(st.lastIncAmount)},calc:c,vac:{from:vac.from,to:vac.to},notes:vac.notes||'',company:clone(S.rules.company),design:designForSnap()};Persist.put('slips',id);toast('Marked as Approved. The leave salary slip is stored in Approved slips.')}
+      if(t.value==='Paid'){const c=calcLeave(st,vac,S.rules);S.slips[id]={type:'leave',staffId:st.id,vacId:vac.id,ym:vac.from.slice(0,7),paidAt:new Date().toISOString(),cur:c.cur,staff:{name:st.name,designation:st.designation||'',branch:st.branch||'',joiningDate:st.joiningDate||'',empNo:st.empNo||'',basic:num(st.basic),incremented:num(st.incremented),allowances:num(st.allowances),accommodation:num(st.accommodation),lastIncDate:st.lastIncDate||'',lastIncAmount:num(st.lastIncAmount)},calc:c,vac:{from:vac.from,to:vac.to},notes:vac.notes||'',company:clone(S.rules.company),design:designForSnap()};Persist.put('slips',id);toast('Marked as Approved. The leave salary slip is stored in Approved slips.');afterApprove(id)}
       else if(S.slips[id]){Persist.del('slips',id);toast('Archived leave slip removed.')}
     }
     Persist.put('staff',st.id);render();return}
@@ -1941,7 +2040,7 @@ document.addEventListener('change',ev=>{
       const s=S.staff[U.staffId],id=slipId(U.staffId,U.ym);
       if(v==='Paid'){
         S.slips[id]=makeSnap(s,U.ym,calc(s,U.ym),e);Persist.put('slips',id);
-        toast('Marked as Approved. The slip is stored under '+monthLabel(U.ym)+' in Approved slips.');
+        toast('Marked as Approved. The slip is stored under '+monthLabel(U.ym)+' in Approved slips.');afterApprove(id);
       }else if(S.slips[id]){Persist.del('slips',id);toast('Archived slip removed. Figures recalculate again.')}
     }
     Persist.put('months',U.staffId);render();return}
