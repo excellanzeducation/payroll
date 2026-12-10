@@ -23,5 +23,8 @@ rep("if(this.mode==='shared'){a='Shared database';","if(this.mode==='shared'){a=
 rep("'Staff, punches and slips are saved in this artifact’s shared database. Only people with editor access to the artifact can read or change them.'",
  "(Persist.fb?'Staff, punches and slips are saved in the office’s shared Firebase database. Every signed-in desktop sees the same data. Keep downloading a backup now and then.':'Staff, punches and slips are saved in this artifact’s shared database. Only people with editor access to the artifact can read or change them.')")
 rep("  if(!dl){toast('Saving files is not available in this view. Open the artifact in claude.ai.');return false}\n",B['DL'])
+_gs="  if(c==='unavailable'||c==='not_in_manifest')return "
+if s.count(_gs)==1:
+    s=s.replace(_gs,"  if((c==='unavailable'||c==='not_in_manifest')&&Persist.fb)return 'Live Google Sheets sync works only inside claude.ai. On this website: open the sheet, select the rows and copy them, then paste them into the box below and press \"Read pasted rows\". Or download the sheet as CSV and choose the file.';\n"+_gs)
 open(p,'w',encoding='utf-8').write(s)
 print(p+': shared database added')

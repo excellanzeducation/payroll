@@ -297,7 +297,7 @@ const DEFAULT_SLIP=()=>({
 });
 const DEFAULT_RULES=()=>({
   company:{approverName:'MR. ANSARI EBRAHIM KUTTY',approverTitle:'CEO',footer:'Excellanz Star Management Consultancies L.L.C'},
-  cycleStartDay:21,cycleEndDay:20,payDays:30,roundNet:'nearest',autoShare:{on:false,whatsapp:true,email:true},leaveSalaryBase:'basic',leaveFormula:'basic / pay_days * days',wfhPercent:60,finalFrom:'monthStart',dedCats:[],sheetUrl:'',slip:DEFAULT_SLIP(),slipLeave:null,slipFinal:null,
+  cycleStartDay:21,cycleEndDay:20,payDays:30,roundNet:'nearest',punchSource:'import',sheets:[],dataRules:[],autoShare:{on:false,whatsapp:true,email:true},leaveSalaryBase:'basic',leaveFormula:'basic / pay_days * days',wfhPercent:60,finalFrom:'monthStart',dedCats:[],sheetUrl:'',slip:DEFAULT_SLIP(),slipLeave:null,slipFinal:null,
   emailSubject:'{type} - {month}',whatsappText:'Dear {name}, please find your {type} for {month}. Net amount: {cur} {net}. Regards, {company}',
   shifts:[
     {id:'sh1',name:'Monday to Friday',days:[1,2,3,4,5],start:'09:50',end:'19:00',countryId:'',lateUntil:'10:45',lateAction:'half',leavePaid:0,firstHalfFrom:'14:00',firstLeaveFrom:'19:00',halfFrom:'14:00',halfTo:'18:59'},
@@ -374,6 +374,9 @@ function normalizeRules(r){
   out.shifts=out.shifts.map(sh=>Object.assign({validFrom:'',validTo:'',timing:[]},sh,{timing:Array.isArray(sh.timing)?sh.timing:[]}));
   out.countries=out.countries.map(c=>Object.assign({},c,{dialCode:c.dialCode!=null&&c.dialCode!==''?c.dialCode:(c.id==='ae'||/emirates/i.test(c.name||'')?'971':'')}));
   if(!Array.isArray(out.dedCats))out.dedCats=[];
+  if(out.punchSource!=='sheet')out.punchSource='import';
+  if(!Array.isArray(out.dataRules))out.dataRules=[];
+  if(!Array.isArray(out.sheets)||(!out.sheets.length&&out.sheetUrl))out.sheets=(Array.isArray(out.sheets)&&out.sheets.length)?out.sheets:(out.sheetUrl?[{id:'gs1',name:'Google Sheet',url:out.sheetUrl,countryId:'',note:''}]:[]);
   out.autoShare=Object.assign({on:false,whatsapp:true,email:true},r.autoShare||{});
   if(!r.roundNet)out.roundNet='nearest';
   if(!out.emailSubject)out.emailSubject='{type} - {month}';
@@ -1011,7 +1014,8 @@ function ensureEntry(sid,ym){
   d.cycles=d.cycles||{};
   return d.cycles[ym]||(d.cycles[ym]={});
 }
-const calc=(s,ym)=>calcMonth(s,ym,S.rules,(S.punches[s.id]||{}).days||{},getEntry(s.id,ym));
+const pdays=sid=>{const d=S.punches[sid]||{};return (S.rules.punchSource==='sheet'?d.sheetDays:d.days)||{}};
+const calc=(s,ym)=>calcMonth(s,ym,S.rules,pdays(s.id),getEntry(s.id,ym));
 const slipId=(sid,ym)=>sid+'_'+ym;
 function effective(s,ym){const sn=S.slips[slipId(s.id,ym)];return sn?{c:sn.calc,sn}:{c:calc(s,ym),sn:null}}
 const curOf=s=>staffCur(S.rules,s);
@@ -1246,7 +1250,7 @@ function leaveSlipHtml(m){
 }
 function finalModel(s){
   const ym=cycleYmFor(s.exitDate,S.rules);
-  const c=calcFinal(s,S.rules,(S.punches[s.id]||{}).days||{},getEntry(s.id,ym));
+  const c=calcFinal(s,S.rules,pdays(s.id),getEntry(s.id,ym));
   const st=s.settlement||{};
   return Object.assign({id:s.id,photo:s.photo},{name:s.name,designation:s.designation,branch:s.branch,joiningDate:s.joiningDate,empNo:s.empNo,basic:s.basic,incremented:s.incremented,allowances:s.allowances,accommodation:s.accommodation,lastIncDate:s.lastIncDate,lastIncAmount:s.lastIncAmount},{c,ym,cur:c.cur,status:st.status==='Paid'?'Pending':(st.status||'Pending'),notes:st.notes||'',company:S.rules.company,design:designFor('final'),final:true});
 }
@@ -1456,6 +1460,145 @@ function renderModal(){
   if(U.pe)peStyle();
 }
 
+/* ----- Google Sheets connector (read + add / edit / delete rows) ----- */
+const GS={server:'Google Sheets',mcp:undefined,rows:[],at:null,busy:false,info:'',f:{sheet:0,staff:'',ym:''},del:null,
+  async api(){if(this.mcp===undefined){try{this.mcp=await window.claude.use('mcp')}catch(e){this.mcp=null}}return this.mcp||null},
+  async call(tool,input){const m=await this.api();if(!m)throw {code:'unavailable'};const r=await m.callTool(this.server,tool,input);let p=r&&r.payload!==undefined?r.payload:r;if(typeof p==='string'){try{p=JSON.parse(p)}catch(e){}}return p}
+};
+const GSMON={january:1,february:2,march:3,april:4,may:5,june:6,july:7,august:8,september:9,october:10,november:11,december:12};
+function gsErr(e){
+  const c=e&&e.code;
+  if((c==='unavailable'||c==='not_in_manifest')&&Persist.fb)return 'Live Google Sheets sync works only inside claude.ai. On this website: open the sheet, select the rows and copy them, then paste them into the box below and press "Read pasted rows". Or download the sheet as CSV and choose the file.';
+  if(c==='unavailable'||c==='not_in_manifest')return 'The Google Sheets connector is not available here. Open this app inside claude.ai, signed in, with the Google Sheets connector on. You can still paste rows.';
+  if(c==='needs_reauth')return 'Google Sheets needs to be reconnected: claude.ai > Settings > Connectors > Google Sheets.';
+  if(c==='server_not_connected')return 'Google Sheets is not connected in claude.ai (Settings > Connectors).';
+  if(c==='approval_required'||c==='not_granted')return 'Please allow the Google Sheets connector when asked, then press the button again.';
+  return 'Google Sheets said: '+((e&&e.message)||c||'error');
+}
+const gsSid=x=>{const m=/\/spreadsheets\/d\/([\w-]+)/.exec(x&&x.url||'');return m?m[1]:''};
+const gsTab=x=>(x&&x.tab||'FINAL-SHEET').replace(/'/g,"''");
+const gsHdr=x=>Math.max(1,parseInt(x&&x.headerRow)||3);
+const gsRng=(x,a,b)=>`'${gsTab(x)}'!${a}${b==null?'':b}`;
+function gsDate(s){
+  const t=String(s==null?'':s).trim();let m;
+  if((m=/^(\d{1,2})[-\s\/]([A-Za-z]+)[-\s\/,]*(\d{2,4})$/.exec(t))){const mo=GSMON[m[2].toLowerCase()]||Object.keys(GSMON).map((k,i)=>k.slice(0,3)===m[2].toLowerCase().slice(0,3)?i+1:0).find(Boolean);if(mo){let y=+m[3];if(y<100)y+=2000;return y+'-'+pad(mo)+'-'+pad(+m[1])}}
+  if((m=/^(\d{4})-(\d{2})-(\d{2})/.exec(t)))return m[1]+'-'+m[2]+'-'+m[3];
+  if((m=/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})$/.exec(t))){let a=+m[1],b=+m[2],y=+m[3];if(y<100)y+=2000;const dmy=S.rules.dateOrder!=='MDY';const d=dmy?a:b,mo=dmy?b:a;if(mo>=1&&mo<=12&&d>=1&&d<=31)return y+'-'+pad(mo)+'-'+pad(d)}
+  return '';
+}
+function gsTime(s){
+  const m=/^(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp])?\.?[Mm]?\.?$/.exec(String(s==null?'':s).trim());if(!m)return '';
+  let h=+m[1];const mi=+m[2];if(m[3]){const pm=m[3].toLowerCase()==='p';if(h===12)h=pm?12:0;else if(pm)h+=12}
+  return h<24&&mi<60?pad(h)+':'+pad(mi):'';
+}
+const gsFmtTime=t=>{const m=/^(\d{2}):(\d{2})$/.exec(t||'');if(!m)return '';let h=+m[1];const ap=h>=12?'PM':'AM';h=h%12||12;return h+':'+m[2]+' '+ap};
+function gsDateStr(ymdS){const [y,m,d]=ymdS.split('-').map(Number);return d+'-'+MONTH_NAMES[m-1]+'-'+pad(y%100)}
+function gsPayMonth(ymdS){const [y,m,d]=ymdS.split('-').map(Number);let mm=m,yy=y;if(d>=(S.rules.cycleStartDay||21)){mm++;if(mm>12){mm=1;yy++}}return MONTH_NAMES[mm-1].toUpperCase()}
+function gsKey(name,ymdS){const [y,m,d]=ymdS.split('-').map(Number);return name+'-'+gsPayMonth(ymdS)+'-'+Math.round((Date.UTC(y,m-1,d)-Date.UTC(1899,11,30))/864e5)}
+function gsParse(values,x,si){
+  const h=gsHdr(x);const head=(values[0]||[]).map(v=>String(v||'').trim().toLowerCase());
+  const ix=(names,def)=>{const k=head.findIndex(v=>names.includes(v));return k>=0?k:def};
+  const c={name:ix(['staff','name','employee'],1),date:ix(['date'],3),ci:ix(['check in','check-in','in'],4),bo:ix(['break out'],5),bi:ix(['break in'],6),co:ix(['check out','check-out','out'],7),notes:ix(['notes','note'],8),mid:ix(['machine id','id'],10)};
+  const out=[];let marks=0;
+  for(let r=1;r<values.length;r++){
+    const v=values[r]||[];const g=k=>v[k]==null?'':String(v[k]).trim();
+    const date=gsDate(g(c.date));if(!date||!g(c.name))continue;
+    const cells=[g(c.ci),g(c.bo),g(c.bi),g(c.co)];
+    const times=cells.map(gsTime);
+    if(cells.some((z,k)=>z&&!times[k]))marks++;
+    out.push({sheet:si,row:h+r,key:String(v[0]||''),name:g(c.name),date,cells,times:times.filter(Boolean),notes:g(c.notes),mid:g(c.mid)});
+  }
+  return {rows:out,marks};
+}
+async function gsSync(quiet){
+  if(GS.busy)return;
+  const R=S.rules;const sheets=(R.sheets||[]).map((x,i)=>[x,i]).filter(([x])=>gsSid(x));
+  if(!sheets.length){if(!quiet)toast('Add a Google Sheet link first.');return}
+  GS.busy=true;GS.info='Reading the Google Sheet...';if(!quiet)render();
+  try{
+    const all=[];let marks=0;
+    for(const [x,i] of sheets){
+      const p=await GS.call('get_values',{spreadsheetId:gsSid(x),range:gsRng(x,'A'+gsHdr(x)+':K')});
+      const r=gsParse((p&&p.values)||[],x,i);all.push(...r.rows);marks+=r.marks;
+    }
+    GS.rows=all;
+    const list=staffList();const byStaff={};let unmatched={};let n=0;
+    const recs=applyDataRules(all.map(o=>({id:/^\d+$/.test(o.mid)?o.mid:'',name:o.name,date:o.date,times:o.times,_o:o})),R);
+    const kept=new Set(recs.map(r=>r._o));
+    all.forEach(o=>{
+      const s=matchStaff({id:/^\d+$/.test(o.mid)?o.mid:'',name:o.name},list);o.sid=s?s.id:null;
+      if(!s){unmatched[o.name]=1;return}
+      const b=byStaff[s.id]||(byStaff[s.id]={});b[o.date]=kept.has(o)?o.times.slice().sort().join(','):'';
+    });
+    /* the sheet is the master copy: rebuild the sheet punches of every person from what was just read */
+    Object.keys(S.punches).forEach(sid=>{if(!byStaff[sid]&&S.punches[sid].sheetDays&&Object.keys(S.punches[sid].sheetDays).length){S.punches[sid].sheetDays={};Persist.put('punches',sid)}});
+    Object.entries(byStaff).forEach(([sid,days])=>{
+      const d=S.punches[sid]||(S.punches[sid]={days:{}});d.sheetDays={};
+      Object.entries(days).forEach(([date,t])=>{if(t){d.sheetDays[date]=t;n++}});
+      Persist.put('punches',sid);
+    });
+    GS.at=new Date();const un=Object.keys(unmatched);
+    GS.info='Read '+all.length+' rows. Updated '+n+' staff days'+(marks?'; '+marks+' rows with text such as WFH / LEAVE / PUBLIC HOLIDAY were not counted as punches':'')+(un.length?'. Not in Staff: '+un.slice(0,6).join(', ')+(un.length>6?' and '+(un.length-6)+' more':''):'')+'.';
+    if(!quiet)toast('Google Sheet read: '+n+' staff days updated.');
+  }catch(e){GS.info=gsErr(e);if(!quiet)toast(GS.info)}
+  GS.busy=false;render();
+}
+async function gsGuard(x,row,key,date){
+  /* confirm the row still holds the same person and date before changing it */
+  const p=await GS.call('get_values',{spreadsheetId:gsSid(x),range:gsRng(x,'A'+row+':D'+row)});
+  const v=(p&&p.values&&p.values[0])||[];
+  return String(v[0]||'')===key&&gsDate(v[3])===date;
+}
+async function gsWrite(kind,idx){
+  if(GS.busy)return;
+  const x=(S.rules.sheets||[])[GS.f.sheet];if(!x||!gsSid(x)){toast('Choose a sheet first.');return}
+  const sid=gsSid(x);
+  const rd=(attr,k)=>{const e=document.querySelector(`[${attr}="${k}"]`);return e?e.value.trim():''};
+  const snap=kind==='save'?{ci:rd('data-gsf',idx+':ci'),bo:rd('data-gsf',idx+':bo'),bi:rd('data-gsf',idx+':bi'),co:rd('data-gsf',idx+':co'),notes:rd('data-gsf',idx+':notes')}:kind==='add'?{date:rd('data-gsa','date'),ci:rd('data-gsa','ci'),bo:rd('data-gsa','bo'),bi:rd('data-gsa','bi'),co:rd('data-gsa','co'),notes:rd('data-gsa','notes')}:{};
+  GS.busy=true;render();
+  try{
+    if(kind==='save'||kind==='del'){
+      const o=GS.rows[idx];
+      if(!o||!(await gsGuard(x,o.row,o.key,o.date))){GS.busy=false;toast('The sheet changed since it was read. Reading it again, then try once more.');return gsSync(true)}
+      if(kind==='save'){
+        const g=k=>snap[k];
+        const tv=['ci','bo','bi','co'].map(k=>{const raw=g(k);if(!raw)return '';const t=gsTime(raw);if(!t)throw {code:'tool_error',message:'"'+raw+'" is not a time. Use a time like 9:48 AM or 21:05.'};return gsFmtTime(t)});
+        await GS.call('update_values',{spreadsheetId:sid,range:gsRng(x,'E'+o.row+':I'+o.row),values:[[...tv,g('notes')]]});
+        toast('Row saved in the Google Sheet.');
+      }else{
+        if(x.gid==null){const p=await GS.call('get_spreadsheet',{spreadsheetId:sid,fields:['sheets.properties.sheetId','sheets.properties.title']});const sh=((p&&p.sheets)||[]).find(z=>z.properties&&z.properties.title===(x.tab||'FINAL-SHEET'));if(!sh)throw {code:'tool_error',message:'Tab "'+(x.tab||'FINAL-SHEET')+'" was not found.'};x.gid=sh.properties.sheetId}
+        await GS.call('update_spreadsheet',{spreadsheetId:sid,requests:[{deleteDimension:{range:{sheetId:x.gid,dimension:'ROWS',startIndex:o.row-1,endIndex:o.row}}}]});
+        GS.del=null;toast('Row deleted from the Google Sheet.');
+      }
+    }else if(kind==='add'){
+      const st=S.staff[GS.f.staff];const g=k=>snap[k];
+      const date=g('date');if(!st||!date){throw {code:'tool_error',message:'Choose a staff member and a date.'}}
+      const tv=['ci','bo','bi','co'].map(k=>{const raw=g(k);if(!raw)return '';const t=gsTime(raw);if(!t)throw {code:'tool_error',message:'"'+raw+'" is not a time. Use a time like 9:48 AM or 21:05.'};return gsFmtTime(t)});
+      const nm=String(st.name||'').toUpperCase();
+      await GS.call('append_values',{spreadsheetId:sid,range:gsRng(x,'A'+gsHdr(x)+':K'),values:[[gsKey(nm,date),nm,gsPayMonth(date),gsDateStr(date),...tv,g('notes'),'',st.punchId||'NOT FOUND']]});
+      toast('Row added to the Google Sheet.');
+    }
+  }catch(e){GS.busy=false;GS.info=gsErr(e);toast(GS.info);render();return}
+  GS.busy=false;await gsSync(true);
+}
+function gsManager(){
+  const R=S.rules;const sheets=(R.sheets||[]).map((x,i)=>[i,x]).filter(([i,x])=>gsSid(x));
+  if(!sheets.length)return '';
+  if(!GS.f.ym)GS.f.ym=U.ym;if(!GS.f.staff||!S.staff[GS.f.staff])GS.f.staff=(activeStaff()[0]||{}).id||'';
+  const cr=cycleRange(GS.f.ym,R);const a=ymd(cr.start),b=ymd(cr.end);
+  const rows=GS.rows.map((o,i)=>[o,i]).filter(([o])=>o.sheet===+GS.f.sheet&&o.sid===GS.f.staff&&o.date>=a&&o.date<=b).sort((p,q)=>p[0].date<q[0].date?-1:1);
+  const inp=(k,v,i)=>`<input type="text" class="gsin" data-gsf="${i}:${k}" value="${esc(v||'')}" ${GS.busy?'disabled':''}>`;
+  const body=rows.map(([o,i])=>`<tr><td>${esc(fmtD(o.date))}</td><td>${inp('ci',o.cells[0],i)}</td><td>${inp('bo',o.cells[1],i)}</td><td>${inp('bi',o.cells[2],i)}</td><td>${inp('co',o.cells[3],i)}</td><td>${inp('notes',o.notes,i)}</td><td style="white-space:nowrap">${GS.del===i?`<button class="btn sm bad" data-act="gsDel" data-v="${i}" ${GS.busy?'disabled':''}>Yes, delete</button> <button class="btn sm" data-act="gsDelNo">No</button>`:`<button class="btn sm pri" data-act="gsSave" data-v="${i}" ${GS.busy?'disabled':''}>Save</button> <button class="btn sm bad" data-act="gsDelAsk" data-v="${i}" ${GS.busy?'disabled':''}>Delete</button>`}</td></tr>`).join('');
+  const ai=k=>`<input type="text" class="gsin" data-gsa="${k}" placeholder="${k==='notes'?'Notes':'e.g. 9:48 AM'}">`;
+  return `<div class="card"><h3>Edit the Google Sheet from here</h3>
+   <p class="muted small" style="margin:0 0 10px">Changes are written straight to the Google Sheet (needs the Google Sheets connector, allowed once). Times can be like 9:48 AM or 21:05. Leave a time empty to clear it. Press Sync after the sheet is edited elsewhere.</p>
+   <div class="grid3"><label class="lbl"><span>Sheet</span><select data-gsel="sheet">${opts(sheets.map(([i,x])=>[i,x.name||('Sheet '+(i+1))]),GS.f.sheet)}</select></label><label class="lbl"><span>Staff</span><select data-gsel="staff">${opts(activeStaff().map(s=>[s.id,s.name]),GS.f.staff)}</select></label><label class="lbl"><span>Month</span><select data-gsel="ym">${monthOptions(GS.f.ym)}</select></label></div>
+   <div class="tw" style="margin-top:10px"><table class="t"><thead><tr><th>Date</th><th>Check in</th><th>Break out</th><th>Break in</th><th>Check out</th><th>Notes</th><th></th></tr></thead><tbody>${body||`<tr><td colspan="7" class="muted">${GS.rows.length?'No rows for this person in this month.':'Press "Sync from Google Sheet" first.'}</td></tr>`}</tbody></table></div>
+   <div class="sep"></div><b class="small">Add a row</b>
+   <div class="grid3" style="margin-top:6px"><label class="lbl"><span>Date</span><input type="date" class="gsin" data-gsa="date"></label><label class="lbl"><span>Check in</span>${ai('ci')}</label><label class="lbl"><span>Break out</span>${ai('bo')}</label><label class="lbl"><span>Break in</span>${ai('bi')}</label><label class="lbl"><span>Check out</span>${ai('co')}</label><label class="lbl"><span>Notes</span>${ai('notes')}</label></div>
+   <div style="margin-top:10px"><button class="btn pri" data-act="gsAdd" ${GS.busy?'disabled':''}>Add row to the sheet</button></div></div>`;
+}
+
 function viewImport(){
   const i=U.imp;
   const R=S.rules;
@@ -1467,20 +1610,23 @@ function viewImport(){
     ${sm.unmatched.length?`<div class="note warn" style="margin-bottom:12px"><b>${sm.unmatched.length} people in the file are not in Staff.</b> Add them, or fix their machine ID, then read the file again.<div style="margin-top:8px;display:grid;gap:6px">${sm.unmatched.map((u,ix)=>`<div class="inl" style="align-items:center"><span>${esc(u.label)} · ${u.count} punches</span><button class="btn sm" data-act="addUnmatched" data-v="${ix}">Add as staff</button></div>`).join('')}</div></div>`:''}
     <div class="row"><button class="btn pri" data-act="doImport" ${sm.matched.length?'':'disabled'}>Save punches to attendance</button><button class="btn" data-act="clearImport">Cancel</button></div></div>`;
   }
-  const sh=String(R.sheetUrl||'');const sm=/\/spreadsheets\/d\/([\w-]+)/.exec(sh),gm=/[#&?]gid=(\d+)/.exec(sh);
-  const csvUrl=sm?`https://docs.google.com/spreadsheets/d/${sm[1]}/export?format=csv${gm?'&gid='+gm[1]:''}`:'';
-  const sheetCard=`<div class="card"><h3>Google Sheet</h3><p class="muted" style="margin:0 0 10px">Keep the punch times in a Google Sheet (columns: Machine ID, Name, Date, Check In, Check Out). Save its link here. This page cannot read Google directly, so each time you want to load new punches use one of the two steps below.</p>
-   <label class="lbl"><span>Google Sheet link</span><input type="text" data-r="sheetUrl" value="${esc(sh)}" placeholder="https://docs.google.com/spreadsheets/d/..."></label>
-   <div class="row" style="margin-top:10px">${sm?`<a class="btn" href="${esc('https://docs.google.com/spreadsheets/d/'+sm[1]+(gm?'/edit#gid='+gm[1]:'/edit'))}" target="_blank" rel="noopener">Open the sheet</a><a class="btn" href="${esc(csvUrl)}" target="_blank" rel="noopener">Download it as CSV</a>`:'<span class="muted small">Paste the link to enable the buttons.</span>'}</div>
-   <ol class="small muted" style="margin:10px 0 0;padding-left:18px"><li><b>Quickest:</b> open the sheet, select the rows (Ctrl+A), copy, then paste into the box below and press "Read pasted rows".</li><li><b>Or</b> use "Download it as CSV" (the sheet must be shared with you), then choose that file with "Choose file".</li></ol></div>`;
+  const src=R.punchSource==='sheet'?'sheet':'import';
+  const t=(label,path,type='text')=>`<label class="lbl"><span>${label}</span><input type="${type}" data-r="${path}" value="${esc(getPath(R,path)??'')}"></label>`;
+  const sheetLinks=x=>{const u=String(x.url||'');const sm=/\/spreadsheets\/d\/([\w-]+)/.exec(u),gm=/[#&?]gid=(\d+)/.exec(u);return sm?{open:'https://docs.google.com/spreadsheets/d/'+sm[1]+(gm?'/edit#gid='+gm[1]:'/edit'),csv:'https://docs.google.com/spreadsheets/d/'+sm[1]+'/export?format=csv'+(gm?'&gid='+gm[1]:'')}:null};
+  const sheetCard=`<div class="card"><div class="cardhead"><h3>Google Sheets</h3><button class="btn sm" data-act="addItem" data-v="sheets" ${src==='sheet'?'':'disabled'}>Add sheet</button></div>
+   ${src==='sheet'?`<div class="stack" style="gap:10px">${(R.sheets||[]).map((x,i)=>{const L=sheetLinks(x);return `<div class="ruleblock"><div class="inl"><label class="lbl"><span>Sheet name</span><input type="text" data-r="sheets.${i}.name" value="${esc(x.name||'')}"></label><label class="lbl" style="max-width:240px"><span>Country</span><select data-r="sheets.${i}.countryId">${opts([['','All countries'],...R.countries.map(c=>[c.id,c.name])],x.countryId||'')}</select></label><button class="btn sm bad" data-act="delItem" data-v="sheets:${i}">Delete</button></div><label class="lbl"><span>Google Sheet link</span><input type="text" data-r="sheets.${i}.url" value="${esc(x.url||'')}" placeholder="https://docs.google.com/spreadsheets/d/..."></label><div class="inl">${t('Tab name in the Google Sheet','sheets.'+i+'.tab')}${t('Header row number','sheets.'+i+'.headerRow','number')}</div>${t('Note','sheets.'+i+'.note')}<div class="row">${L?`<a class="btn sm" href="${esc(L.open)}" target="_blank" rel="noopener">Open the sheet</a><a class="btn sm" href="${esc(L.csv)}" target="_blank" rel="noopener">Download as CSV</a>`:'<span class="muted small">Paste the link to enable the buttons.</span>'}</div></div>`}).join('')||'<p class="muted small" style="margin:0">No sheets yet. Add one.</p>'}</div>
+   <div class="row" style="margin-top:10px"><button class="btn pri" data-act="syncSheet" ${GS.busy?'disabled':''}>${GS.busy?'Working...':'Sync from Google Sheet'}</button><label class="cb"><input type="checkbox" data-r="sheetAutoSync" data-bool="1" ${R.sheetAutoSync?'checked':''}> Sync automatically when the app opens</label></div>${GS.info?`<div class="note" style="margin-top:8px">${esc(GS.info)}${GS.at?' ('+GS.at.toLocaleTimeString()+')':''}</div>`:''}<p class="small muted" style="margin:10px 0 0">Sync uses your Google Sheets connector (allow it when asked). It works only while this app is open in claude.ai. If the connector is not available, paste the rows below instead.  To load the punches: open the sheet, press Ctrl+A then Ctrl+C, and paste into the box below (it reads the rows as soon as you paste). Or use <b>Download as CSV</b> and choose the file. Rows from the sheet replace what was loaded earlier for the same dates. The sheet must be shared so you can open it.</p>
+   ${(R.sheets||[]).length?'':''}<div style="margin-top:10px"><button class="btn sm bad" data-act="clearSheetData">Clear all loaded Google Sheet punches</button></div>`:'<p class="muted" style="margin:0">Switched off. The source above is set to Import file, so the Google Sheet is not used. Your sheet links are kept.</p>'}</div>`;
+  const sourceCard=`<div class="card"><h3>Punch data source</h3><div class="grid2"><label class="lbl"><span>Attendance and salary use data from</span><select data-r="punchSource">${opts([['import','Imported file / pasted rows'],['sheet','Google Sheet']],src)}</select></label></div><p class="muted small" style="margin:8px 0 0">Only one source is used at a time. The other source's punches are kept but ignored until you switch back, so the two are never mixed. Now using: <b>${src==='sheet'?'Google Sheet':'Imported file'}</b>.</p></div>`;
+  const dataRulesCard=`<div class="card"><div class="cardhead"><h3>Data rules (applied when punches are read)</h3><button class="btn sm" data-act="addItem" data-v="dataRules">Add data rule</button></div><div class="stack" style="gap:10px">${(R.dataRules||[]).map((x,i)=>`<div class="ruleblock"><div class="inl" style="align-items:center"><label class="cb"><input type="checkbox" data-r="dataRules.${i}.on" data-bool="1" ${x.on!==false?'checked':''}> On</label><label class="lbl"><span>Rule name</span><input type="text" data-r="dataRules.${i}.name" value="${esc(x.name||'')}"></label><label class="lbl" style="max-width:260px"><span>What it does</span><select data-r="dataRules.${i}.type">${opts([['ignoreId','Ignore these machine IDs'],['ignoreName','Ignore names containing'],['ignoreBefore','Ignore punches before a time'],['ignoreAfter','Ignore punches after a time'],['ignoreDates','Ignore a date range']],x.type)}</select></label><button class="btn sm bad" data-act="delItem" data-v="dataRules:${i}">Delete</button></div><div class="grid2">${x.type==='ignoreDates'?t('From date','dataRules.'+i+'.value','date')+t('To date','dataRules.'+i+'.value2','date'):x.type==='ignoreBefore'||x.type==='ignoreAfter'?t('Time','dataRules.'+i+'.value','time'):t(x.type==='ignoreId'?'Machine IDs (separate with commas)':'Text','dataRules.'+i+'.value')}</div></div>`).join('')||'<p class="muted small" style="margin:0">None. Examples: ignore the machine ID of a test device, ignore punches before 05:00, or ignore a date range.</p>'}</div></div>`;
   return `<div class="stack" style="max-width:860px">
-   ${sheetCard}
-   <div class="card"><h3>Import attendance machine punches</h3>
+   ${sourceCard}${sheetCard}${src==='sheet'?gsManager():''}${dataRulesCard}
+   <div class="card"><h3>${src==='sheet'?'Load punches from a Google Sheet (file or pasted rows)':'Import attendance machine punches'}</h3>
     <p class="muted" style="margin:0 0 12px">Export the punch log from the machine as CSV, Excel or text, then choose the file or paste the rows. The file needs a person (machine ID or name), a date and a time for each punch. It can have one punch per row or the in and out times on one row. Importing the same period twice does not create duplicates.</p>
     <div class="note" style="margin-bottom:12px"><b>Easiest format (one row per person per day):</b><br>Machine ID, Name, Date, Check In, Check Out<br><span class="small">101, Ahmed Ali, 21/10/2026, 09:48, 19:03</span><br><b>Also accepted (one row per punch, as most machines export):</b><br><span class="small">101, Ahmed Ali, 21/10/2026 09:48:12</span><br><span class="small">101, Ahmed Ali, 21/10/2026 19:03:40</span><br>Times can be 24-hour (19:03) or AM/PM (07:03 PM). Match staff by Machine ID (set it on each Staff record) or by exact name. A missing check-out counts as a single punch.<div style="margin-top:8px"><button class="btn sm" data-act="template">Download template (CSV)</button></div></div>
     <div class="row"><label class="btn pri" style="cursor:pointer">Choose file<input type="file" accept=".csv,.txt,.dat,.xls,.xlsx,.tsv" data-file="punch" hidden></label><label class="lbl"><span>Date order in the file</span><select data-r="dateOrder">${opts([['DMY','Day / Month / Year'],['MDY','Month / Day / Year']],R.dateOrder)}</select></label></div>
     <div class="sep"></div>
-    <label class="lbl"><span>Or paste rows here</span><textarea id="paste" placeholder="101,Ahmed Ali,21/10/2026 09:48:12&#10;101,Ahmed Ali,21/10/2026 19:03:40"></textarea></label>
+    <label class="lbl"><span>Or paste rows here (read automatically when you paste)</span><textarea id="paste" data-autopaste="1" placeholder="101,Ahmed Ali,21/10/2026 09:48:12&#10;101,Ahmed Ali,21/10/2026 19:03:40"></textarea></label>
     <div style="margin-top:10px"><button class="btn" data-act="readPaste">Read pasted rows</button></div>
     ${i&&i.error?`<div class="note bad" style="margin-top:12px">${esc(i.error)}</div>`:''}
    </div>${res}</div>`;
@@ -1723,9 +1869,26 @@ async function downloadCsv(){
 }
 
 /* ---------------- importing ---------------- */
+function applyDataRules(recs,R){
+  const rules=(R.dataRules||[]).filter(x=>x.on!==false);
+  if(!rules.length)return recs;
+  const tm=t=>{const m=/^(\d{1,2}):(\d{2})/.exec(String(t||''));return m?(+m[1])*60+(+m[2]):null};
+  return recs.map(r=>{
+    let times=(r.times||[]).slice();
+    for(const x of rules){
+      if(x.type==='ignoreId'){const ids=String(x.value||'').split(/[,\s]+/).filter(Boolean);if(ids.includes(String(r.id||'')))times=[]}
+      else if(x.type==='ignoreName'){if(x.value&&String(r.name||'').toLowerCase().includes(String(x.value).toLowerCase()))times=[]}
+      else if(x.type==='ignoreBefore'&&tm(x.value)!=null)times=times.filter(t=>tm(t)>=tm(x.value));
+      else if(x.type==='ignoreAfter'&&tm(x.value)!=null)times=times.filter(t=>tm(t)<=tm(x.value));
+      else if(x.type==='ignoreDates'){if((!x.value||r.date>=x.value)&&(!x.value2||r.date<=x.value2))times=[]}
+    }
+    return Object.assign({},r,{times});
+  }).filter(r=>r.times.length);
+}
 function buildImport(rows){
   const R=S.rules;
-  const {recs,skipped}=parseRows(rows,R);
+  let {recs,skipped}=parseRows(rows,R);
+  recs=applyDataRules(recs,R);
   if(!recs.length){U.imp={error:'No punches found. Each row needs a person (machine ID or name), a date and a time.'};render();return}
   const list=staffList();
   const byStaff={},unm={};
@@ -1744,14 +1907,16 @@ function doImport(){
   const i=U.imp;if(!i||!i.byStaff)return;
   let n=0;
   Object.values(i.byStaff).forEach(o=>{
-    const d=S.punches[o.s.id]||(S.punches[o.s.id]={days:{}});d.days=d.days||{};
+    const d=S.punches[o.s.id]||(S.punches[o.s.id]={days:{}});
+    const key=S.rules.punchSource==='sheet'?'sheetDays':'days';d[key]=d[key]||{};
     Object.entries(o.days).forEach(([date,times])=>{
-      const cur=(d.days[date]||'').split(',').filter(Boolean);
-      d.days[date]=[...new Set([...cur,...times])].sort().join(',');n++;
+      /* the sheet is the master copy: its rows replace what was loaded for that date. Imported files are merged. */
+      const cur=key==='sheetDays'?[]:(d[key][date]||'').split(',').filter(Boolean);
+      d[key][date]=[...new Set([...cur,...times])].sort().join(',');n++;
     });
     Persist.put('punches',o.s.id);
   });
-  U.imp=null;toast('Saved '+n+' staff days of punches.');render();
+  U.imp=null;toast('Saved '+n+' staff days of punches from '+(S.rules.punchSource==='sheet'?'the Google Sheet':'the imported file')+'.');render();
 }
 function readFile(file){
   const name=file.name.toLowerCase();
@@ -1850,6 +2015,8 @@ const TPL={
   signs:()=>({id:'sg'+uid(),kind:'blank',label:'Signature',name:'',title:'',show:true}),
   footerLines:()=>({id:'f'+uid(),text:'',bold:false}),
   perms:()=>({id:'pm'+uid(),kind:'out',from:'',to:'',outFrom:'',inUntil:'',note:''}),
+  sheets:()=>({id:'gs'+uid(),name:'New sheet',url:'',countryId:'',note:'',tab:'FINAL-SHEET',headerRow:3}),
+  dataRules:()=>({id:'dr'+uid(),name:'New data rule',type:'ignoreId',value:'',value2:'',on:true}),
   customRules:()=>({id:'r'+uid(),name:'New rule',kind:'ded',basis:'fixed',value:0,formula:'',enabled:true,scope:'all',countryId:S.rules.countries[0].id,staffIds:[]})
 };
 document.addEventListener('click',ev=>{
@@ -1945,6 +2112,20 @@ document.addEventListener('click',ev=>{
     case 'readPaste':buildImport(textToRows($('#paste').value));break;
     case 'clearImport':U.imp=null;render();break;
     case 'doImport':doImport();break;
+    case 'loadSheet':{
+      const x=R.sheets[+v];const m=x&&/\/spreadsheets\/d\/([\w-]+)/.exec(x.url||'');if(!m){toast('Paste a valid sheet link first.');break}
+      const gm=/[#&?]gid=(\d+)/.exec(x.url);const u='https://docs.google.com/spreadsheets/d/'+m[1]+'/export?format=csv'+(gm?'&gid='+gm[1]:'');
+      toast('Reading the sheet…');
+      const ac=new AbortController();setTimeout(()=>ac.abort(),8000);
+      fetch(u,{signal:ac.signal}).then(r=>{if(!r.ok)throw new Error('http');return r.text()}).then(tx=>buildImport(textToRows(tx))).catch(()=>{toast('This browser does not allow reading the sheet directly. Use Download as CSV and choose the file, or paste the rows.')});
+      break}
+    case 'syncSheet':gsSync(false);break;
+    case 'gsSave':gsWrite('save',+v);break;
+    case 'gsAdd':gsWrite('add');break;
+    case 'gsDelAsk':GS.del=+v;render();break;
+    case 'gsDelNo':GS.del=null;render();break;
+    case 'gsDel':gsWrite('del',+v);break;
+    case 'clearSheetData':{Object.keys(S.punches).forEach(id=>{if(S.punches[id].sheetDays){delete S.punches[id].sheetDays;Persist.put('punches',id)}});toast('Cleared the Google Sheet punches.');render();break}
     case 'addUnmatched':{const u=U.imp.unmatched[+v];const id=uid();S.staff[id]={id,name:u.name||('ID '+u.id),punchId:u.id||'',countryId:R.countries[0].id,active:true};Persist.put('staff',id);toast('Added. Open Staff to fill in salary details, then read the file again.');U.imp=null;render();break}
     case 'addItem':getPath(R,v).push(TPL[v.split('.').pop()]());Persist.put('rules');render();break;
     case 'delItem':{
@@ -1958,8 +2139,15 @@ document.addEventListener('click',ev=>{
     case 'backup':saveFile('Excellanz-payroll-backup-'+ymd(new Date())+'.json',JSON.stringify({version:2,exportedAt:new Date().toISOString(),rules:S.rules,staff:S.staff,punches:S.punches,months:S.months,slips:S.slips}));break;
   }
 });
+document.addEventListener('paste',ev=>{
+  const t=ev.target;if(!t||!t.dataset||!t.dataset.autopaste)return;
+  const tx=(ev.clipboardData&&ev.clipboardData.getData('text'))||'';if(!tx.trim())return;
+  ev.preventDefault();t.value=tx;buildImport(textToRows(tx));
+});
 document.addEventListener('change',ev=>{
   const t=ev.target;
+  if(t.dataset.gsf!==undefined||t.dataset.gsa!==undefined)return;
+  if(t.dataset.gsel){GS.f[t.dataset.gsel]=t.value;GS.del=null;render();return}
   if(t.dataset.u){U[t.dataset.u]=t.value;if(t.dataset.u==='staffId')U.slipType='month';render();return}
   if(t.dataset.dv!==undefined){const [i,k]=t.dataset.dv.split(':');U.draft.vacations[+i][k]=t.value;return}
   if(t.dataset.fs!==undefined){
@@ -1968,7 +2156,7 @@ document.addEventListener('change',ev=>{
     setPath(o,p,t.type==='checkbox'?t.checked:t.value);
     if(p==='status'){
       const id='fs_'+st.id;
-      if(t.value==='Paid'){const c=calcFinal(st,S.rules,(S.punches[st.id]||{}).days||{},getEntry(st.id,cycleYmFor(st.exitDate,S.rules)));S.slips[id]={type:'final',staffId:st.id,ym:c.ym,paidAt:new Date().toISOString(),cur:c.cur,staff:{name:st.name,designation:st.designation||'',branch:st.branch||'',joiningDate:st.joiningDate||'',empNo:st.empNo||'',basic:num(st.basic),incremented:num(st.incremented),allowances:num(st.allowances),accommodation:num(st.accommodation),lastIncDate:st.lastIncDate||'',lastIncAmount:num(st.lastIncAmount)},calc:c,notes:o.notes||'',company:clone(S.rules.company),design:designForSnap()};Persist.put('slips',id);toast('Marked as Approved. The final settlement is stored in Approved slips.');afterApprove(id)}
+      if(t.value==='Paid'){const c=calcFinal(st,S.rules,pdays(st.id),getEntry(st.id,cycleYmFor(st.exitDate,S.rules)));S.slips[id]={type:'final',staffId:st.id,ym:c.ym,paidAt:new Date().toISOString(),cur:c.cur,staff:{name:st.name,designation:st.designation||'',branch:st.branch||'',joiningDate:st.joiningDate||'',empNo:st.empNo||'',basic:num(st.basic),incremented:num(st.incremented),allowances:num(st.allowances),accommodation:num(st.accommodation),lastIncDate:st.lastIncDate||'',lastIncAmount:num(st.lastIncAmount)},calc:c,notes:o.notes||'',company:clone(S.rules.company),design:designForSnap()};Persist.put('slips',id);toast('Marked as Approved. The final settlement is stored in Approved slips.');afterApprove(id)}
       else if(S.slips[id]){Persist.del('slips',id);toast('Archived final settlement removed.')}
     }
     Persist.put('staff',st.id);render();return}
@@ -2068,7 +2256,7 @@ document.addEventListener('wheel',ev=>{
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&U.modal){U.modal=null;U.draft=null;U.pe=null;render()}});
 
 render();
-Persist.init().then(()=>render());
+Persist.init().then(()=>{render();if(S.rules.sheetAutoSync&&S.rules.punchSource==='sheet')gsSync(true)});
 </script>
 
 </body></html>
