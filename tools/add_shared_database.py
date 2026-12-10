@@ -24,7 +24,7 @@ rep("'Staff, punches and slips are saved in this artifact’s shared database. O
  "(Persist.fb?'Staff, punches and slips are saved in the office’s shared Firebase database. Every signed-in desktop sees the same data. Keep downloading a backup now and then.':'Staff, punches and slips are saved in this artifact’s shared database. Only people with editor access to the artifact can read or change them.')")
 rep("  if(!dl){toast('Saving files is not available in this view. Open the artifact in claude.ai.');return false}\n",B['DL'])
 # ---- Google Sheets sync on the website (Google sign-in + Sheets API) ----
-GOOGLE_CLIENT_ID=""   # OAuth client ID from Google Cloud Console (not secret)
+GOOGLE_CLIENT_ID="622152453486-a2a5e4iiim4jgjk7lmldh1pqt69nhs9o.apps.googleusercontent.com"   # OAuth client ID from Google Cloud Console (not secret)
 def opt(a,b):
     global s
     if s.count(a)==1: s=s.replace(a,b); return True
