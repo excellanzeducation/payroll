@@ -23,8 +23,62 @@ rep("if(this.mode==='shared'){a='Shared database';","if(this.mode==='shared'){a=
 rep("'Staff, punches and slips are saved in this artifact’s shared database. Only people with editor access to the artifact can read or change them.'",
  "(Persist.fb?'Staff, punches and slips are saved in the office’s shared Firebase database. Every signed-in desktop sees the same data. Keep downloading a backup now and then.':'Staff, punches and slips are saved in this artifact’s shared database. Only people with editor access to the artifact can read or change them.')")
 rep("  if(!dl){toast('Saving files is not available in this view. Open the artifact in claude.ai.');return false}\n",B['DL'])
-_gs="  if(c==='unavailable'||c==='not_in_manifest')return "
-if s.count(_gs)==1:
-    s=s.replace(_gs,"  if((c==='unavailable'||c==='not_in_manifest')&&Persist.fb)return 'Live Google Sheets sync works only inside claude.ai. On this website: open the sheet, select the rows and copy them, then paste them into the box below and press \"Read pasted rows\". Or download the sheet as CSV and choose the file.';\n"+_gs)
+# ---- Google Sheets sync on the website (Google sign-in + Sheets API) ----
+GOOGLE_CLIENT_ID=""   # OAuth client ID from Google Cloud Console (not secret)
+def opt(a,b):
+    global s
+    if s.count(a)==1: s=s.replace(a,b); return True
+    return False
+opt('window.FIREBASE_CONFIG={','window.GOOGLE_CLIENT_ID="'+GOOGLE_CLIENT_ID+'"; /* Google Sheets sync on the website: OAuth client ID */\nwindow.FIREBASE_CONFIG={')
+opt('<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>','<script src="https://accounts.google.com/gsi/client" async defer></script>\n<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>')
+opt("out.onclick=()=>auth.signOut().then(()=>location.reload());","out.onclick=()=>{try{sessionStorage.removeItem('gsTok')}catch(e){}auth.signOut().then(()=>location.reload())};")
+opt("  if(c==='unavailable'||c==='not_in_manifest')return ", r"""  if(Persist.fb){
+    if(c==='unavailable'||c==='not_in_manifest')return 'Google Sheets sync is not set up on this website yet. Meanwhile copy the rows from the sheet and paste them below, or download the sheet as CSV.';
+    if(c==='gs_signin')return 'Press "Sync from Google Sheet" to sign in with Google.';
+    if(c==='gs_popup')return 'The Google sign-in window was blocked. Allow pop-ups for this site, then press the button again.';
+    if(c==='gs_noscript')return 'Could not load Google sign-in. Check the internet connection, then press Ctrl+F5.';
+    if(c==='not_granted')return 'Google sign-in was cancelled or access was not allowed. Press the button again and allow access to Google Sheets.';
+    if(c==='gs_denied')return 'This Google account cannot open the sheet. Share the sheet with it as Editor, or sign in with the account that owns the sheet.';
+    if(c==='gs_notfound')return 'Sheet or tab not found. Check the sheet link and the tab name in Rules.';
+    if(c==='gs_http')return 'Google Sheets said: '+((e&&e.message)||'error');
+  }
+  if(c==='unavailable'||c==='not_in_manifest')return """)
+opt("const GSMON={", r"""/* ----- Website: Google Sheets through the person's own Google sign-in (replaces the Claude connector) ----- */
+if(window.FIREBASE_CONFIG&&FIREBASE_CONFIG.apiKey){
+  const GT={token:null,exp:0};
+  try{const t=JSON.parse(sessionStorage.getItem('gsTok')||'null');if(t&&t.exp>Date.now()+60000){GT.token=t.token;GT.exp=t.exp}}catch(e){}
+  const forget=()=>{GT.token=null;GT.exp=0;try{sessionStorage.removeItem('gsTok')}catch(e){}};
+  const getTok=()=>{
+    if(GT.token&&Date.now()<GT.exp-60000)return Promise.resolve(GT.token);
+    if(!window.GOOGLE_CLIENT_ID)return Promise.reject({code:'unavailable'});
+    const clicked=navigator.userActivation?navigator.userActivation.isActive:true;
+    if(!clicked)return Promise.reject({code:'gs_signin'});
+    if(!(window.google&&google.accounts&&google.accounts.oauth2))return Promise.reject({code:'gs_noscript'});
+    return new Promise((res,rej)=>{
+      google.accounts.oauth2.initTokenClient({client_id:GOOGLE_CLIENT_ID,scope:'https://www.googleapis.com/auth/spreadsheets',
+        callback:r=>{if(!r||r.error||!r.access_token)return rej({code:'not_granted'});GT.token=r.access_token;GT.exp=Date.now()+(+r.expires_in||3600)*1000;try{sessionStorage.setItem('gsTok',JSON.stringify(GT))}catch(e){}res(GT.token)},
+        error_callback:e=>rej({code:(e&&e.type)==='popup_failed_to_open'?'gs_popup':'not_granted'})}).requestAccessToken();
+    });
+  };
+  const API='https://sheets.googleapis.com/v4/spreadsheets/',enc=encodeURIComponent;
+  const req=async(method,url,body,again)=>{
+    const tok=await getTok();
+    const r=await fetch(url,{method,headers:body?{Authorization:'Bearer '+tok,'Content-Type':'application/json'}:{Authorization:'Bearer '+tok},body:body?JSON.stringify(body):undefined});
+    let j=null;try{j=await r.json()}catch(e){}
+    if(r.status===401){forget();if(!again)return req(method,url,body,true);throw {code:'gs_signin'}}
+    if(!r.ok)throw {code:r.status===403?'gs_denied':r.status===404?'gs_notfound':'gs_http',message:(j&&j.error&&j.error.message)||('HTTP '+r.status)};
+    return j||{};
+  };
+  GS.call=async function(tool,i){
+    const id=enc(i.spreadsheetId||'');
+    if(tool==='get_values')return req('GET',API+id+'/values/'+enc(i.range));
+    if(tool==='update_values')return req('PUT',API+id+'/values/'+enc(i.range)+'?valueInputOption=USER_ENTERED',{range:i.range,majorDimension:'ROWS',values:i.values});
+    if(tool==='append_values')return req('POST',API+id+'/values/'+enc(i.range)+':append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS',{values:i.values});
+    if(tool==='get_spreadsheet')return req('GET',API+id+'?fields='+enc((i.fields||[]).join(',')||'sheets.properties'));
+    if(tool==='update_spreadsheet')return req('POST',API+id+':batchUpdate',{requests:i.requests});
+    throw {code:'gs_http',message:'Unsupported action: '+tool};
+  };
+}
+const GSMON={""")
 open(p,'w',encoding='utf-8').write(s)
 print(p+': shared database added')
