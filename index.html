@@ -299,7 +299,7 @@ const DEFAULT_SLIP=()=>({
 });
 const DEFAULT_RULES=()=>({
   company:{approverName:'MR. ANSARI EBRAHIM KUTTY',approverTitle:'CEO',footer:'Excellanz Star Management Consultancies L.L.C'},
-  cycleStartDay:21,cycleEndDay:20,payDays:30,roundNet:'nearest',punchSource:'import',sheets:[],dataRules:[],autoShare:{on:false,whatsapp:true,email:true},leaveSalaryBase:'basic',leaveFormula:'basic / pay_days * days',wfhPercent:60,finalFrom:'monthStart',dedCats:[],sheetUrl:'',slip:DEFAULT_SLIP(),slipLeave:null,slipFinal:null,
+  cycleStartDay:21,cycleEndDay:20,payDays:30,roundNet:'nearest',punchSource:'import',sheets:[],dataRules:[],autoShare:{on:false,whatsapp:true,email:true,url:'',secret:'',senderEmail:'finance@excellanzeducation.org'},leaveSalaryBase:'basic',leaveFormula:'basic / pay_days * days',wfhPercent:60,finalFrom:'monthStart',dedCats:[],sheetUrl:'',slip:DEFAULT_SLIP(),slipLeave:null,slipFinal:null,
   emailSubject:'{type} - {month}',whatsappText:'Dear {name}, please find your {type} for {month}. Net amount: {cur} {net}. Regards, {company}',
   shifts:[
     {id:'sh1',name:'Monday to Friday',days:[1,2,3,4,5],start:'09:50',end:'19:00',countryId:'',lateUntil:'10:45',lateAction:'half',leavePaid:0,firstHalfFrom:'14:00',firstLeaveFrom:'19:00',halfFrom:'14:00',halfTo:'18:59'},
@@ -379,11 +379,13 @@ function normalizeRules(r){
   if(out.punchSource!=='sheet')out.punchSource='import';
   if(!Array.isArray(out.dataRules))out.dataRules=[];
   if(!Array.isArray(out.sheets)||(!out.sheets.length&&out.sheetUrl))out.sheets=(Array.isArray(out.sheets)&&out.sheets.length)?out.sheets:(out.sheetUrl?[{id:'gs1',name:'Google Sheet',url:out.sheetUrl,countryId:'',note:''}]:[]);
-  out.autoShare=Object.assign({on:false,whatsapp:true,email:true},r.autoShare||{});
+  out.autoShare=Object.assign({on:false,whatsapp:true,email:true,url:'',secret:'',senderEmail:'finance@excellanzeducation.org'},r.autoShare||{});
   if(!r.roundNet)out.roundNet='nearest';
   if(!out.emailSubject)out.emailSubject='{type} - {month}';
   if(!out.leaveFormula)out.leaveFormula='basic / pay_days * days';
   if(out.wfhPercent==null||out.wfhPercent==='')out.wfhPercent=60;
+  if(!out.wfhDedLabel||out.wfhDedLabel==='Work from home (reduced pay)')out.wfhDedLabel='Work from home ({pct}% of the deduction)';
+  if(!Array.isArray(out.workModes)||!out.workModes.length)out.workModes=[{id:'office',name:'Work from office',percent:100,aliases:''},{id:'wfh',name:'Work from home',percent:num(out.wfhPercent)||60,aliases:'wfh, work from home, work from howe'}];
   if(!out.whatsappText)out.whatsappText=DEFAULT_RULES().whatsappText;
   if(r.earlyMode==null)out.earlyMode=r.earlyEnabled===false?'off':'window';
   ['weekOff','weekday','saturday','lateCut','earlyEnabled'].forEach(k=>delete out[k]);
@@ -462,16 +464,39 @@ function evalFormula(formula,vars){
 const LEAVE_VARS=['basic','incremented','allowances','accommodation','total','daily','pay_days','days'];
 const FORMULA_VARS=['basic','incremented','allowances','accommodation','total','daily','hourly','late','half','absent','days_worked','pay_days','early_hours'];
 
+/* ---------- work modes (office / work from home ...) ---------- */
+function modeById(rules,id){return (rules.workModes||[]).find(m=>m.id===id)||null}
+function wfhDefault(rules){const m=modeById(rules,'wfh');return m?num(m.percent):num(rules.wfhPercent)}
+const normTxt=s=>String(s==null?'':s).toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();
+/* the work mode a cell of text such as "WFH" or "Work From Howe" stands for (null if none) */
+function modeFromText(rules,txt){
+  const t=normTxt(txt);if(!t)return null;
+  const ms=rules.workModes||[];
+  for(const m of ms){
+    const names=[m.name].concat(String(m.aliases||'').split(',')).map(normTxt).filter(Boolean);
+    if(names.includes(t))return m;
+  }
+  if(/^w ?f ?h$/.test(t)||/^work from ho/.test(t)||/^work from hom/.test(t)||/^wfh /.test(t)){const w=modeById(rules,'wfh');if(w)return w}
+  return null;
+}
 /* ---------- one day ---------- */
-function evalDay(dateStr,times,manual,override,staff,rules,base){
+function evalDay(dateStr,times,manual,override,staff,rules,base,mark){
   const d=parseYmd(dateStr),dow=d.getDay();
   const r={date:dateStr,dow,in:null,out:null,status:'',deduct:0,early:0,earlyDeduct:0,note:'',n:times.length};
   if(staff.joiningDate&&dateStr<staff.joiningDate){r.status='prejoin';return r}
   if(staff.exitDate&&dateStr>staff.exitDate){r.status='left';r.note='After last working day';return r}
   if((base.vacs||[]).some(v=>v.from&&v.to&&dateStr>=v.from&&dateStr<=v.to)){r.status='vacation';r.note='On vacation (leave salary)';return r}
   const wf=wfhFor(staff,rules,dateStr);
-  if(wf&&(!override||override==='auto'||override==='wfh')){r.status='wfh';r.wfhPct=wf.percent;r.deduct=base.daily*Math.max(0,1-wf.percent/100);r.note='Work from home ('+wf.percent+'% pay)'+(wf.note?' \u00b7 '+wf.note:'');return r}
-  if(override==='wfh'){const pc=num(rules.wfhPercent);r.status='wfh';r.wfhPct=pc;r.deduct=base.daily*Math.max(0,1-pc/100);r.note='Work from home ('+pc+'% pay)';return r}
+  const wfhDay=(pc,note)=>{r.status='wfh';r.wfhPct=pc;r.deduct=base.daily*Math.max(0,1-pc/100);r.note=note+' ('+pc+'% pay)';return r};
+  if(wf&&(!override||override==='auto'||override==='wfh')){r.wfhPct=wf.percent;r.status='wfh';r.deduct=base.daily*Math.max(0,1-wf.percent/100);r.note='Work from home ('+wf.percent+'% pay)'+(wf.note?' \u00b7 '+wf.note:'');return r}
+  if(override==='wfh')return wfhDay(wfhDefault(rules),'Work from home');
+  if(/^mode:/.test(override||'')){const m=modeById(rules,override.slice(5));if(m&&num(m.percent)<100)return wfhDay(num(m.percent),m.name)}
+  const markMode=(!override||override==='auto')&&mark?modeById(rules,mark):null;
+  if(markMode&&num(markMode.percent)<100)return wfhDay(num(markMode.percent),markMode.name+' (from the sheet)');
+  /* a staff member whose work mode pays less than 100% is paid that percent for every day of the month; weekly offs and holidays still show as such but are counted and paid as work from home */
+  let dmPct=null,dmName='';
+  if(!override||override==='auto'){const dm=modeById(rules,staff.workMode);if(dm){const own=staff.workPct!==''&&staff.workPct!=null&&isFinite(+staff.workPct);const pc=own?num(staff.workPct):num(dm.percent);if(pc<100){dmPct=pc;dmName=dm.name}}}
+  const wfhOff=()=>{if(dmPct==null)return;r.wfhOff=true;r.wfhPct=dmPct;r.deduct=base.daily*Math.max(0,1-dmPct/100)*(base.dayScale||1);r.note=(r.note?r.note+' \u00b7 ':'')+dmName+' ('+dmPct+'% pay)'};
   const t=times.slice().sort();
   if(t.length){
     r.in=t[0];
@@ -480,12 +505,13 @@ function evalDay(dateStr,times,manual,override,staff,rules,base){
   }
   const hol=base.hols.find(h=>h.date===dateStr);
   const ov=override&&override!=='auto'?override:null;
-  if(ov==='holiday'||(!ov&&hol)){r.status='holiday';r.note=hol?hol.name:'';return r}
+  if(ov==='holiday'||(!ov&&hol)){r.status='holiday';r.note=hol?hol.name:'';wfhOff();return r}
   const myShifts=shiftsFor(rules,staff,dateStr);
   const shift=myShifts.find(sh=>(sh.days||[]).includes(dow));
-  if(!ov&&!shift){r.status='off';return r}
+  if(!ov&&!shift){r.status='off';wfhOff();return r}
   const sched=shift||myShifts[0]||rules.shifts[0];
   r.shift=sched?sched.name:'';
+  if(dmPct!=null&&!ov){wfhDay(dmPct,dmName);r.deduct*=(base.dayScale||1);return r}
   let st;
   if(ov==='present')st='ontime';
   else if(ov==='late')st='late';
@@ -603,7 +629,7 @@ function permFor(staff,dateStr){
 function wfhFor(staff,rules,dateStr){
   const w=(staff.wfh||[]).find(x=>x.from&&x.to&&dateStr>=x.from&&dateStr<=x.to);
   if(!w)return null;
-  const pct=(w.percent===''||w.percent==null)?num(rules.wfhPercent):num(w.percent);
+  const pct=(w.percent===''||w.percent==null)?wfhDefault(rules):num(w.percent);
   return {percent:pct,note:w.note||''};
 }
 /* Lines and particulars that belong on this person's slip (all-department lines plus their department's). */
@@ -636,17 +662,21 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
     const a=parseYmd(opts.range.from),b=parseYmd(opts.range.to);
     if(a>start)start=a;if(b<end)end=b;
   }
+  const nDays=Math.round((end-start)/864e5)+1;base.dayScale=nDays>rules.payDays?rules.payDays/nDays:1;
   const days=[];
   const c={left:0,vacation:0,absentLost:0,late:0,half:0,absent:0,single:0,paidleave:0,prejoin:0,earlyMin:0,lateAmt:0,halfAmt:0,absentAmt:0,earlyAmt:0,wfh:0,wfhAmt:0,cats:{},dates:{late:[],half:[],absent:[],paidleave:[],wfh:[],vacation:[]}};
   for(let d=new Date(start);d<=end;d.setDate(d.getDate()+1)){
     const ds=ymd(d);
     const mv=manual[ds];
-    const times=mv?[mv.in,mv.out].filter(Boolean):((punchDays[ds]||'').split(',').filter(Boolean));
-    const r=evalDay(ds,times,!!mv,dayOv[ds],staff,rules,base);
+    const raw=mv?[mv.in,mv.out].filter(Boolean):((punchDays[ds]||'').split(',').filter(Boolean));
+    const times=raw.filter(x=>x[0]!=='@');
+    const mark=mv?null:((raw.find(x=>x[0]==='@')||'').slice(1)||null);
+    const r=evalDay(ds,times,!!mv,dayOv[ds],staff,rules,base,mark);
     r.manual=!!mv;r.override=dayOv[ds]||'auto';
     days.push(r);
     if(r.status==='late'){c.late++;c.lateAmt+=r.deduct;c.dates.late.push(ds)}
-    if(r.status==='wfh'){c.wfh++;c.wfhAmt+=r.deduct;c.dates.wfh.push(ds)}
+    if(r.wfhOff){(c.wfhPcts=c.wfhPcts||{})[r.wfhPct]=1;c.wfh++;c.wfhAmt+=r.deduct;c.dates.wfh.push(ds);c.wfhLost=(c.wfhLost||0)+(daily>0?r.deduct/daily:0)}
+    if(r.status==='wfh'){c.wfh++;c.wfhAmt+=r.deduct;c.wfhLost=(c.wfhLost||0)+(daily>0?r.deduct/daily:1-(r.wfhPct||0)/100);(c.wfhPcts=c.wfhPcts||{})[r.wfhPct]=1;c.dates.wfh.push(ds)}
     if(r.status==='cat'){const k=r.cat;const o=c.cats[k]||(c.cats[k]={n:0,amt:0,label:r.catLabel||k});o.n++;o.amt+=r.deduct}
     if(r.status==='half'){c.half++;c.dates.half.push(ds);if(r.alsoLate){c.late++;c.lateAmt+=r.lateAmt;c.halfAmt+=r.deduct-r.lateAmt}else c.halfAmt+=r.deduct}
     if(r.status==='absent'){c.dates.absent.push(ds);c.absent++;c.absentAmt+=r.deduct;c.absentLost+=(r.lost!=null?r.lost:rules.absentDays)}
@@ -659,8 +689,11 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
   }
   const cycleDays=days.length;
   const baseDays=opts.range?Math.min(cycleDays,rules.payDays):rules.payDays;
+  c.wfhRaw=c.wfh;c.wfh=Math.min(c.wfh,baseDays);
+  const dmx=modeById(rules,staff.workMode);
+  if(dmx){const own=staff.workPct!==''&&staff.workPct!=null&&isFinite(+staff.workPct);const pc=own?num(staff.workPct):num(dmx.percent);if(pc<100)c.workPct=pc}
   const prejoinAmt=Math.min(c.prejoin,rules.payDays)*daily;
-  const daysWorked=Math.max(0,round2(baseDays-c.absentLost-c.half*rules.halfDayFraction-Math.min(c.prejoin,rules.payDays)-c.vacation-Math.min(c.left,rules.payDays)-c.wfh*(1-num(rules.wfhPercent)/100)));
+  const daysWorked=Math.max(0,round2(baseDays-c.absentLost-c.half*rules.halfDayFraction-Math.min(c.prejoin,rules.payDays)-c.vacation-Math.min(c.left,rules.payDays)-(c.wfhLost||0)));
   /* whole days actually worked, so worked + half days + leave + paid leave + vacation + WFH + not-in-service = pay days */
   const fullDays=Math.max(0,round2(baseDays-c.absent-c.half-c.paidleave-c.vacation-c.wfh-Math.min(c.prejoin,rules.payDays)-Math.min(c.left,rules.payDays)));
   const total=opts.range?round2(daily*baseDays):total0;
@@ -679,7 +712,7 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
   if(c.earlyMin)deds.push({label:LB.dedEarly||'Early leaving',detail:(Math.round(earlyHours*100)/100)+' h',amount:round2(c.earlyAmt)});
   if(c.prejoin)deds.push({label:LB.dedPrejoin||'Days before joining',detail:c.prejoin+' days',amount:round2(prejoinAmt)});
   if(c.left)deds.push({label:LB.dedLeft||'Days after last working day',detail:c.left+(c.left===1?' day':' days'),amount:round2(Math.min(c.left,rules.payDays)*daily)});
-  if(c.wfh)deds.push({label:LB.dedWfh||'Work from home (reduced pay)',detail:c.wfh+(c.wfh===1?' day':' days'),amount:round2(c.wfhAmt)});
+  if(c.wfh||c.wfhAmt){const ps=Object.keys(c.wfhPcts||{}).map(Number);const dp=ps.length===1?String(round2(100-ps[0])):'mixed';const wl=String(rules.wfhDedLabel||'Work from home ({pct}% of the deduction)').replace(/\{pct\}/g,dp);deds.push({label:wl,detail:c.wfh+(c.wfh===1?' day':' days'),amount:round2(c.wfhAmt)})}
   Object.keys(c.cats).forEach(k=>{const o=c.cats[k];deds.push({label:o.label,detail:String(o.n),amount:round2(o.amt)})});
   if(c.vacation)deds.push({label:LB.dedVacation||'Vacation days (paid on leave salary slip)',detail:c.vacation+(c.vacation===1?' day':' days'),amount:round2(c.vacation*daily)});
   SL.ded.forEach(l=>deds.push({id:l.id,label:l.label,detail:'',amount:round2(num((entry.ded||{})[l.id])),std:true}));
@@ -872,7 +905,7 @@ const LOGO=document.querySelector('.logo').getAttribute('src');
 $('#curlist').innerHTML=CURRENCIES.map(c=>`<option value="${c}">`).join('');
 const STATUS={ontime:'On time',late:'Late',half:'Half day',absent:'Absent',off:'Weekly off',holiday:'Holiday',prejoin:'Not joined',paidleave:'Paid leave',vacation:'On vacation',left:'Left company',wfh:'Work from home',cat:'Special cut'};
 const OVERRIDES=[['auto','Automatic'],['present','Present, on time'],['late','Late'],['half','Half day'],['absent','Absent'],['paidleave','Paid leave'],['permission','Early leave permitted'],['wfh','Work from home'],['holiday','Holiday']];
-const overrideOpts=()=>OVERRIDES.concat((S.rules.dedCats||[]).map(x=>['cat:'+x.id,'Cut: '+x.label]));
+const overrideOpts=()=>OVERRIDES.concat((S.rules.workModes||[]).filter(m=>m.id!=='wfh'&&num(m.percent)<100).map(m=>['mode:'+m.id,m.name+' ('+m.percent+'%)'])).concat((S.rules.dedCats||[]).map(x=>['cat:'+x.id,'Cut: '+x.label]));
 const WEEKDAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 
 /* ---------------- state ---------------- */
@@ -1192,8 +1225,9 @@ function slipSections(m){
   const D=m.design||designFor(kind),L=D.labels,c=m.c,cur=m.cur,co=m.company||{};
   const sec={};
   sec.employee=D.show.employee===false?'':`<div class="sl-emp">${D.showPhoto===false?'':`<div class="sl-ph">${safeImg(m.photo)?`<img alt="" src="${esc(m.photo)}">`:`<span>${esc(initials(m.name))}</span>`}</div>`}<div class="sl-grid">${D.empFields.filter(f=>f.show!==false).map(f=>`<div><span class="k">${esc(f.label)}</span><span class="v">${empVal(m,f)||'&nbsp;'}</span></div>`).join('')}</div></div>`;
-  const tiles=D.structure.filter(f=>f.show!==false);
-  sec.structure=D.show.structure===false||!tiles.length?'':`<div class="sl-struct" style="grid-template-columns:repeat(${tiles.length},1fr)">${tiles.map(f=>{const v=f.key==='custom'?esc(f.value||''):money(f.key==='total'?c.total:m[f.key]);return `<div><small>${esc(f.label)}${f.key==='total'?' ('+esc(cur)+')':''}</small><b>${v}</b></div>`}).join('')}</div>`;
+  const tiles=D.structure.filter(f=>f.show!==false).slice();
+  if(kind==='month'&&(c.counts||{}).workPct!=null&&D.show.structure!==false)tiles.push({key:'wfhpay',label:'Work from home pay ('+c.counts.workPct+'% of total salary)'});
+  sec.structure=D.show.structure===false||!tiles.length?'':`<div class="sl-struct" style="grid-template-columns:repeat(${tiles.length},1fr)">${tiles.map(f=>{const v=f.key==='custom'?esc(f.value||''):f.key==='wfhpay'?money(round2(c.total*c.counts.workPct/100)):money(f.key==='total'?c.total:m[f.key]);return `<div><small>${esc(f.label)}${f.key==='total'?' ('+esc(cur)+')':''}</small><b>${v}</b></div>`}).join('')}</div>`;
   const pr=slipParts(m,D);
   if(D.show.particulars===false||!pr.length)sec.particulars='';
   else if(D.particularsLayout==='column')sec.particulars=`<div class="sl-sec"><h3>${esc(L.particulars)}</h3><table><tbody>${pr.map(r=>`<tr><td>${r.label}</td><td class="n">${r.value}</td></tr>`).join('')}</tbody></table></div>`;
@@ -1437,7 +1471,7 @@ function renderModal(){
    <div class="grid2">${f('Employee name','name')}${f('Designation','designation')}${f('Branch','branch')}
    <label class="lbl"><span>Department (sets the slip template)</span><select data-d="deptId">${opts([['','No department'],...S.rules.departments.map(x=>[x.id,x.name])],d.deptId||'')}</select></label>
    <label class="lbl"><span>Country (sets currency and late cut)</span><select data-d="countryId">${opts(cOpts,d.countryId||S.rules.countries[0].id)}</select></label>
-   ${f('Date of joining','joiningDate','date')}${f('Employee no.','empNo')}${f('Machine ID (punch ID)','punchId')}${f('WhatsApp number (with or without country code)','phone','tel')}${f('Email address','email','email')}</div>
+   ${f('Date of joining','joiningDate','date')}${f('Employee no.','empNo')}${f('Machine ID (punch ID)','punchId')}${f('WhatsApp number (with or without country code)','phone','tel')}${f('Email address','email','email')}<label class="lbl"><span>Work mode (applies to every working day)</span><select data-d="workMode">${opts([['','Work from office (full pay)'],...(S.rules.workModes||[]).filter(m=>num(m.percent)<100).map(m=>[m.id,m.name+' ('+m.percent+'%)'])],d.workMode||'')}</select></label><label class="lbl"><span>Paid % of this person's salary (blank = the mode's percent)</span><input type="number" step="any" inputmode="decimal" data-d="workPct" value="${esc(d.workPct??'')}" placeholder="e.g. 80"></label></div>
    <div class="sep"></div>
    <div class="grid2">${f('Basic salary ('+esc(cur)+')','basic','number')}${f('Other allowances ('+esc(cur)+')','allowances','number')}${f('Accommodation ('+esc(cur)+')','accommodation','number')}${f('Incremented salary ('+esc(cur)+')','incremented','number')}${f('Last incremented date','lastIncDate','date')}${f('Last incremented amount ('+esc(cur)+')','lastIncAmount','number')}</div>
    <p class="muted small" style="margin:8px 0 0">Total salary = basic + allowances + accommodation + incremented salary: <b>${esc(cur)} ${money(salaryTotal(d))}</b></p>
@@ -1451,8 +1485,8 @@ function renderModal(){
    ${(d.permissions||[]).map((x,i)=>`<div class="ruleblock" style="margin-top:8px"><div class="inl"><label class="lbl"><span>Permission</span><select data-dl="permissions.${i}.kind">${opts([['out','Early punch-out'],['in','Late punch-in'],['both','Early punch-out and late punch-in']],x.kind||'out')}</select></label><label class="lbl"><span>From date (blank = always)</span><input type="date" data-dl="permissions.${i}.from" value="${esc(x.from||'')}"></label><label class="lbl"><span>To date</span><input type="date" data-dl="permissions.${i}.to" value="${esc(x.to||'')}"></label><button class="btn sm bad" data-act="delPerm" data-v="${i}">Remove</button></div>
     <div class="inl">${x.kind!=='in'?`<label class="lbl"><span>Punch-out allowed at or after (blank = any time)</span><input type="time" data-dl="permissions.${i}.outFrom" value="${esc(x.outFrom||'')}"></label>`:''}${x.kind==='in'||x.kind==='both'?`<label class="lbl"><span>Punch-in allowed until (blank = any time)</span><input type="time" data-dl="permissions.${i}.inUntil" value="${esc(x.inUntil||'')}"></label>`:''}<label class="lbl"><span>Note</span><input type="text" data-dl="permissions.${i}.note" value="${esc(x.note||'')}"></label></div></div>`).join('')||'<p class="muted small" style="margin:6px 0 0">None. A permission removes the half-day cut for an early punch-out, and the late cut for a late punch-in, only on the dates you give. For a single day use Override on the Attendance tab.</p>'}
    <div class="sep"></div>
-   <div class="cardhead"><b class="small">Work from home (paid ${esc(String(S.rules.wfhPercent))}% unless you set another percent)</b><button class="btn sm" data-act="addWfh">Add dates</button></div>
-   ${(d.wfh||[]).map((x,i)=>`<div class="inl"><label class="lbl"><span>From</span><input type="date" data-dl="wfh.${i}.from" value="${esc(x.from||'')}"></label><label class="lbl"><span>To (last day)</span><input type="date" data-dl="wfh.${i}.to" value="${esc(x.to||'')}"></label><label class="lbl" style="max-width:130px"><span>Paid % (blank = ${esc(String(S.rules.wfhPercent))})</span><input type="number" step="any" data-dl="wfh.${i}.percent" value="${esc(x.percent??'')}"></label><label class="lbl"><span>Note</span><input type="text" data-dl="wfh.${i}.note" value="${esc(x.note||'')}"></label><button class="btn sm bad" data-act="delWfh" data-v="${i}">Remove</button></div>`).join('')||'<p class="muted small" style="margin:6px 0 0">No work-from-home dates.</p>'}
+   <div class="cardhead"><b class="small">Work from home for some dates (paid ${esc(String(wfhDefault(S.rules)))}% unless you set another percent)</b><button class="btn sm" data-act="addWfh">Add dates</button></div>
+   ${(d.wfh||[]).map((x,i)=>`<div class="inl"><label class="lbl"><span>From</span><input type="date" data-dl="wfh.${i}.from" value="${esc(x.from||'')}"></label><label class="lbl"><span>To (last day)</span><input type="date" data-dl="wfh.${i}.to" value="${esc(x.to||'')}"></label><label class="lbl" style="max-width:130px"><span>Paid % (blank = ${esc(String(wfhDefault(S.rules)))})</span><input type="number" step="any" data-dl="wfh.${i}.percent" value="${esc(x.percent??'')}"></label><label class="lbl"><span>Note</span><input type="text" data-dl="wfh.${i}.note" value="${esc(x.note||'')}"></label><button class="btn sm bad" data-act="delWfh" data-v="${i}">Remove</button></div>`).join('')||'<p class="muted small" style="margin:6px 0 0">No work-from-home dates.</p>'}
    <div class="sep"></div>
    <div class="cardhead"><b class="small">Vacations (leave salary)</b><button class="btn sm" data-act="addVac">Add vacation</button></div>
    ${(d.vacations||[]).map((v,i)=>`<div class="inl"><label class="lbl"><span>From</span><input type="date" data-dv="${i}:from" value="${esc(v.from||'')}"></label><label class="lbl"><span>To (last day)</span><input type="date" data-dv="${i}:to" value="${esc(v.to||'')}"></label><label class="lbl"><span>Note</span><input type="text" data-dv="${i}:note" value="${esc(v.note||'')}"></label><button class="btn sm bad" data-act="delVac" data-v="${i}">Remove</button></div>`).join('')||'<p class="muted small" style="margin:6px 0 0">No vacations. During a vacation only leave salary is paid, on a separate Leave salary slip, and the monthly slip does not count those days.</p>'}
@@ -1552,8 +1586,11 @@ function gsParse(values,x,si){
     const date=gsDate(g(c.date));if(!date||!g(c.name))continue;
     const cells=[g(c.ci),g(c.bo),g(c.bi),g(c.co)];
     const times=cells.map(gsTime);
-    if(cells.some((z,k)=>z&&!times[k]))marks++;
-    out.push({sheet:si,row:h+r,key:String(v[0]||''),name:g(c.name),date,cells,times:times.filter(Boolean),notes:g(c.notes),mid:g(c.mid)});
+    let mode=null;cells.forEach((z,k)=>{if(z&&!times[k]&&!mode)mode=modeFromText(S.rules,z)});
+    if(!mode&&!times.some(Boolean))mode=modeFromText(S.rules,g(c.notes));
+    if(mode&&num(mode.percent)>=100)mode=null;
+    if(!mode&&cells.some((z,k)=>z&&!times[k]))marks++;
+    out.push({sheet:si,row:h+r,key:String(v[0]||''),name:g(c.name),date,cells,times:times.filter(Boolean),notes:g(c.notes),mid:g(c.mid),mode:mode?mode.id:null});
   }
   return {rows:out,marks};
 }
@@ -1575,7 +1612,7 @@ async function gsSync(quiet){
     all.forEach(o=>{
       const s=matchStaff({id:/^\d+$/.test(o.mid)?o.mid:'',name:o.name},list);o.sid=s?s.id:null;
       if(!s){unmatched[o.name]=1;return}
-      const b=byStaff[s.id]||(byStaff[s.id]={});b[o.date]=kept.has(o)?o.times.slice().sort().join(','):'';
+      const b=byStaff[s.id]||(byStaff[s.id]={});b[o.date]=o.mode?'@'+o.mode:(kept.has(o)?o.times.slice().sort().join(','):'');
     });
     /* the sheet is the master copy: rebuild the sheet punches of every person from what was just read */
     Object.keys(S.punches).forEach(sid=>{if(!byStaff[sid]&&S.punches[sid].sheetDays&&Object.keys(S.punches[sid].sheetDays).length){S.punches[sid].sheetDays={};Persist.put('punches',sid)}});
@@ -1585,7 +1622,7 @@ async function gsSync(quiet){
       Persist.put('punches',sid);
     });
     GS.at=new Date();const un=Object.keys(unmatched);
-    GS.info='Read '+all.length+' rows. Updated '+n+' staff days'+(marks?'; '+marks+' rows with text such as WFH / LEAVE / PUBLIC HOLIDAY were not counted as punches':'')+(un.length?'. Not in Staff: '+un.slice(0,6).join(', ')+(un.length>6?' and '+(un.length-6)+' more':''):'')+'.';
+    const wd=all.filter(o=>o.mode&&o.sid).length;GS.info='Read '+all.length+' rows. Updated '+n+' staff days'+(wd?'; '+wd+' work-from-home (or other mode) days from words in the sheet':'')+(marks?'; '+marks+' rows with text such as WFH / LEAVE / PUBLIC HOLIDAY were not counted as punches':'')+(un.length?'. Not in Staff: '+un.slice(0,6).join(', ')+(un.length>6?' and '+(un.length-6)+' more':''):'')+'.';
     if(!quiet)toast('Google Sheet read: '+n+' staff days updated.');
   }catch(e){GS.info=gsErr(e);if(!quiet)toast(GS.info)}
   GS.busy=false;render();
@@ -1601,7 +1638,7 @@ async function gsWrite(kind,idx){
   const x=(S.rules.sheets||[])[GS.f.sheet];if(!x||!gsSid(x)){toast('Choose a sheet first.');return}
   const sid=gsSid(x);
   const rd=(attr,k)=>{const e=document.querySelector(`[${attr}="${k}"]`);return e?e.value.trim():''};
-  const snap=kind==='save'?{ci:rd('data-gsf',idx+':ci'),bo:rd('data-gsf',idx+':bo'),bi:rd('data-gsf',idx+':bi'),co:rd('data-gsf',idx+':co'),notes:rd('data-gsf',idx+':notes')}:kind==='add'?{date:rd('data-gsa','date'),ci:rd('data-gsa','ci'),bo:rd('data-gsa','bo'),bi:rd('data-gsa','bi'),co:rd('data-gsa','co'),notes:rd('data-gsa','notes')}:{};
+  const snap=kind==='save'?{ci:rd('data-gsf',idx+':ci'),bo:rd('data-gsf',idx+':bo'),bi:rd('data-gsf',idx+':bi'),co:rd('data-gsf',idx+':co'),notes:rd('data-gsf',idx+':notes')}:kind==='add'?{date:rd('data-gsa','date'),ci:rd('data-gsa','ci'),bo:rd('data-gsa','bo'),bi:rd('data-gsa','bi'),co:rd('data-gsa','co'),notes:rd('data-gsa','notes'),mode:rd('data-gsa','mode')}:{};
   GS.busy=true;render();
   try{
     if(kind==='save'||kind==='del'){
@@ -1609,7 +1646,8 @@ async function gsWrite(kind,idx){
       if(!o||!(await gsGuard(x,o.row,o.key,o.date))){GS.busy=false;toast('The sheet changed since it was read. Reading it again, then try once more.');return gsSync(true)}
       if(kind==='save'){
         const g=k=>snap[k];
-        const tv=['ci','bo','bi','co'].map(k=>{const raw=g(k);if(!raw)return '';const t=gsTime(raw);if(!t)throw {code:'tool_error',message:'"'+raw+'" is not a time. Use a time like 9:48 AM or 21:05.'};return gsFmtTime(t)});
+        const md=modeById(S.rules,g('mode'));const mw=md?(String(md.aliases||'').split(',')[0].trim()||md.name).toUpperCase():'';
+      const tv=['ci','bo','bi','co'].map(k=>{const raw=md?((k==='ci'||k==='co')?mw:''):g(k);if(!raw)return '';const t=gsTime(raw);if(!t){if(modeFromText(S.rules,raw))return raw;throw {code:'tool_error',message:'"'+raw+'" is not a time. Use a time like 9:48 AM or 21:05, or a work mode word like WFH.'}}return gsFmtTime(t)});
         await GS.call('update_values',{spreadsheetId:sid,range:gsRng(x,'E'+o.row+':I'+o.row),values:[[...tv,g('notes')]]});
         toast('Row saved in the Google Sheet.');
       }else{
@@ -1620,7 +1658,8 @@ async function gsWrite(kind,idx){
     }else if(kind==='add'){
       const st=S.staff[GS.f.staff];const g=k=>snap[k];
       const date=g('date');if(!st||!date){throw {code:'tool_error',message:'Choose a staff member and a date.'}}
-      const tv=['ci','bo','bi','co'].map(k=>{const raw=g(k);if(!raw)return '';const t=gsTime(raw);if(!t)throw {code:'tool_error',message:'"'+raw+'" is not a time. Use a time like 9:48 AM or 21:05.'};return gsFmtTime(t)});
+      const md=modeById(S.rules,g('mode'));const mw=md?(String(md.aliases||'').split(',')[0].trim()||md.name).toUpperCase():'';
+      const tv=['ci','bo','bi','co'].map(k=>{const raw=md?((k==='ci'||k==='co')?mw:''):g(k);if(!raw)return '';const t=gsTime(raw);if(!t){if(modeFromText(S.rules,raw))return raw;throw {code:'tool_error',message:'"'+raw+'" is not a time. Use a time like 9:48 AM or 21:05, or a work mode word like WFH.'}}return gsFmtTime(t)});
       const nm=String(st.name||'').toUpperCase();
       await GS.call('append_values',{spreadsheetId:sid,range:gsRng(x,'A'+gsHdr(x)+':K'),values:[[gsKey(nm,date),nm,gsPayMonth(date),gsDateStr(date),...tv,g('notes'),'',st.punchId||'NOT FOUND']]});
       toast('Row added to the Google Sheet.');
@@ -1642,7 +1681,7 @@ function gsManager(){
    <div class="grid3"><label class="lbl"><span>Sheet</span><select data-gsel="sheet">${opts(sheets.map(([i,x])=>[i,x.name||('Sheet '+(i+1))]),GS.f.sheet)}</select></label><label class="lbl"><span>Staff</span><select data-gsel="staff">${opts(activeStaff().map(s=>[s.id,s.name]),GS.f.staff)}</select></label><label class="lbl"><span>Month</span><select data-gsel="ym">${monthOptions(GS.f.ym)}</select></label></div>
    <div class="tw" style="margin-top:10px"><table class="t"><thead><tr><th>Date</th><th>Check in</th><th>Break out</th><th>Break in</th><th>Check out</th><th>Notes</th><th></th></tr></thead><tbody>${body||`<tr><td colspan="7" class="muted">${GS.rows.length?'No rows for this person in this month.':'Press "Sync from Google Sheet" first.'}</td></tr>`}</tbody></table></div>
    <div class="sep"></div><b class="small">Add a row</b>
-   <div class="grid3" style="margin-top:6px"><label class="lbl"><span>Date</span><input type="date" class="gsin" data-gsa="date"></label><label class="lbl"><span>Check in</span>${ai('ci')}</label><label class="lbl"><span>Break out</span>${ai('bo')}</label><label class="lbl"><span>Break in</span>${ai('bi')}</label><label class="lbl"><span>Check out</span>${ai('co')}</label><label class="lbl"><span>Notes</span>${ai('notes')}</label></div>
+   <div class="grid3" style="margin-top:6px"><label class="lbl"><span>Date</span><input type="date" class="gsin" data-gsa="date"></label><label class="lbl"><span>Check in</span>${ai('ci')}</label><label class="lbl"><span>Break out</span>${ai('bo')}</label><label class="lbl"><span>Break in</span>${ai('bi')}</label><label class="lbl"><span>Check out</span>${ai('co')}</label><label class="lbl"><span>Work mode (instead of times)</span><select data-gsa="mode"><option value="">Normal punches</option>${(R.workModes||[]).filter(m=>num(m.percent)<100).map(m=>`<option value="${esc(m.id)}">${esc(m.name)} (${esc(String(m.percent))}%)</option>`).join('')}</select></label><label class="lbl"><span>Notes</span>${ai('notes')}</label></div>
    <div style="margin-top:10px"><button class="btn pri" data-act="gsAdd" ${GS.busy?'disabled':''}>Add row to the sheet</button></div></div>`;
 }
 
@@ -1762,8 +1801,17 @@ function viewRules(){
    <p class="muted small" style="margin:8px 0 0">Weekday example: first punch by 9:50 AM and last at 7:00 PM or later is a full day; 9:51 to 10:45 AM is the late cut; after 10:45 AM is a half day, or a full day cut if the last punch is before 7:00 PM; after 2:00 PM follows the same rule; after 7:00 PM is a full day cut. On Saturday a first punch after 10:45 AM is also just the late cut. On time with the last punch in the half-day window is a half day. Late (up to 10:45) with a last punch in the window gets the late cut plus a half day. Hour basis turns the late cut and/or early leaving into hourly amounts (daily rate ÷ shift hours).</p></div>
   <div class="card"><h3>Net salary rounding</h3><div class="grid3"><label class="lbl"><span>Round the net salary</span><select data-r="roundNet">${opts([['nearest','To the nearest whole number'],['up','Up to the next whole number'],['down','Down to the whole number'],['off','Do not round']],R.roundNet||'nearest')}</select></label></div><p class="muted small" style="margin:8px 0 0">Only the net salary (total salary + additions - total deductions) is rounded; additions and deductions keep their decimals. Applies to monthly, leave and final settlement slips. Slips already approved keep their figures until you refresh them.</p></div>
   <div class="card"><div class="cardhead"><h3>Sharing on approval</h3></div><div class="stack" style="gap:10px"><label class="cb"><input type="checkbox" data-r="autoShare.on" data-bool="1" ${R.autoShare.on?'checked':''}> When a slip is set to Approved, prepare it to share with the staff member straight away</label><div class="row">${[['whatsapp','WhatsApp'],['email','Email']].map(([k,l])=>`<label class="cb"><input type="checkbox" data-r="autoShare.${k}" data-bool="1" ${R.autoShare[k]!==false?'checked':''}> ${l}</label>`).join('')}</div>${t('Email subject','emailSubject')}<p class="muted small" style="margin:0">On approval the PDF is saved and a share box appears with Open WhatsApp and Open email buttons already filled in with the staff member's number, address and message. A web page cannot send messages or attach files by itself, so you attach the saved PDF and press send. On a phone that supports it, the device share sheet attaches the PDF for you. Turn this off to share only when you press Share slip.</p></div></div>
+  <div class="card"><h3>Automatic email on approval (free, through your own Google script)</h3>
+   <p class="muted small" style="margin:0 0 10px">When a slip is approved, the app emails the PDF and the message to the staff member from the finance Google account, by itself. It needs the small script from the setup guide (free). It works in the website version of this app. Inside claude.ai the browser blocks the call, so the share box is used instead. Tick "Prepare sharing when a slip is approved" above to turn it on, and the Email box.</p>
+   <div class="grid2">${t('Sender email (the Google account that runs the script)','autoShare.senderEmail','email')}${t('Secret word (same as in the script)','autoShare.secret')}</div>
+   <div style="margin-top:8px">${t('Script web address (from Deploy > Web app)','autoShare.url')}</div>
+   <div class="row" style="margin-top:10px"><button class="btn sm" data-act="testHook">Send a test to the script</button></div>
+   ${U.hookMsg?`<div class="note" style="margin-top:8px">${esc(U.hookMsg)}</div>`:''}
+   <details style="margin-top:10px"><summary><b class="small">Setup guide</b></summary><ol class="small" style="line-height:1.7;margin:8px 0 0;padding-left:18px"><li>Sign in to Google as <b>finance@excellanzeducation.org</b>, open script.google.com, choose New project and paste the script file.</li><li>Project Settings > Script properties: add <code>SECRET</code> with any word.</li><li>Deploy > New deployment > Web app: Execute as <b>Me</b>, who has access <b>Anyone</b>. Allow the permissions. Copy the web address here, and enter the same secret word.</li><li>Press "Send a test", then approve a slip. Staff need an email address on their record.</li></ol></details></div>
   <div class="card"><div class="cardhead"><h3>Your own deduction categories</h3>${add('dedCats','Add category')}</div><p class="muted small" style="margin:0 0 12px">Extra kinds of cut, for example "Grace-time fine" or "Early-leave fine". Choose a category as the result of a timing rule in a shift, or pick it as an Override on a day in the Attendance tab. Each category prints as its own deduction row on the slip.</p><div class="stack" style="gap:10px">${(R.dedCats||[]).map((x,i)=>`<div class="inl"><label class="lbl"><span>Category name (printed on slip)</span><input type="text" data-r="dedCats.${i}.label" value="${esc(x.label||'')}"></label><label class="lbl" style="max-width:230px"><span>Each time it happens</span><select data-r="dedCats.${i}.type">${opts([['amount','Cut a fixed amount'],['days','Cut days of salary']],x.type)}</select></label><label class="lbl" style="max-width:130px"><span>${x.type==='days'?'Days':'Amount'}</span><input type="number" step="any" inputmode="decimal" data-r="dedCats.${i}.value" value="${esc(x.value??0)}"></label>${del('dedCats',i)}</div>`).join('')||'<span class="muted small">None yet.</span>'}</div></div>
-  <div class="card"><h3>Work from home</h3><div class="grid3">${t('Paid percent of total salary on work-from-home days','wfhPercent','number')}</div><p class="muted small" style="margin:8px 0 0">Add work-from-home dates on each Staff record (a date range, with a different percent if needed). Those days are paid at this percent and attendance is not checked. A vacation takes priority.</p></div>
+  <div class="card"><div class="cardhead"><h3>Work modes (office, work from home ...)</h3>${add('workModes','Add work mode')}</div>
+   <div class="grid2" style="margin-bottom:12px">${t('Deduction line name on the slip (use {pct} for the percent deducted)','wfhDedLabel')}</div><p class="muted small" style="margin:0 0 12px">Each mode has a name and the percent of the day's salary that is paid. Work from office is 100%. Choose a mode on a staff member's record to apply it to every working day, give it for a range of dates (Staff record), set it for one day in Attendance, or let the Google Sheet do it: any cell that says one of the words below (for example WFH, work from home, Work From Howe) counts as that mode instead of a missing punch. The day counts as worked and is paid at the percent.</p>
+   <div class="stack" style="gap:10px">${(R.workModes||[]).map((x,i)=>`<div class="ruleblock"><div class="inl"><label class="lbl"><span>Mode name</span><input type="text" data-r="workModes.${i}.name" value="${esc(x.name||'')}"></label><label class="lbl" style="max-width:150px"><span>Paid percent</span><input type="number" step="any" inputmode="decimal" data-r="workModes.${i}.percent" value="${esc(x.percent??'')}"></label><button class="btn sm bad" data-act="delItem" data-v="workModes:${i}">Delete</button></div><label class="lbl"><span>Words in the sheet that mean this mode (separate with commas)</span><input type="text" data-r="workModes.${i}.aliases" value="${esc(x.aliases||'')}" placeholder="wfh, work from home"></label></div>`).join('')||'<p class="muted small" style="margin:0">No modes. Everyone is paid in full.</p>'}</div></div>
   <div class="card"><div class="cardhead"><h3>Departments and slip templates</h3>${add('departments','Add department')}</div><p class="muted small" style="margin:0 0 12px">Each department gets its own slip: extra salary particulars, additions and deductions that appear only for staff in that department. Choose a department on each Staff record.</p><div class="stack" style="gap:12px">${deptCards}</div></div>
   <div class="card"><h3>Lines on every slip (all departments)</h3><div class="grid2"><div class="stack" style="gap:8px"><div class="cardhead" style="margin:0"><b class="small">Additions</b>${add('addLines','Add')}</div>${lines(R.addLines,'addLines')}</div><div class="stack" style="gap:8px"><div class="cardhead" style="margin:0"><b class="small">Deductions</b>${add('dedLines','Add')}</div>${lines(R.dedLines,'dedLines')}</div></div></div>
   <div class="card"><div class="cardhead"><h3>Custom rules</h3>${add('customRules','Add custom rule')}</div><p class="muted small" style="margin:0 0 12px">Your own additions or deductions that calculate automatically on every slip, for example an attendance bonus or 5% of basic.</p><div class="stack" style="gap:12px">${cr||'<p class="muted small" style="margin:0">No custom rules yet.</p>'}</div></div>
@@ -1867,9 +1915,25 @@ async function shareSlip(s,m){
   U.share={name:s.name,wa:waUrl(s,m),email:String(s.email||'').trim(),mail:String(s.email||'').trim()?'mailto:'+encodeURIComponent(String(s.email).trim()).replace(/%40/g,'@')+'?subject='+encodeURIComponent(subj)+'&body='+encodeURIComponent(text):'',saved:!!ok,file:slipName()+'.pdf'};
   render();window.scrollTo(0,0);
 }
+const blobB64=b=>new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(String(r.result).split(',')[1]);r.onerror=rej;r.readAsDataURL(b)});
+async function hookPost(payload){
+  const A=S.rules.autoShare;
+  const r=await fetch(A.url,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(Object.assign({secret:A.secret,senderEmail:A.senderEmail},payload)),redirect:'follow'});
+  return await r.json();
+}
+async function emailSend(s,m){
+  const to=String(s.email||'').trim();
+  if(!to){toast((s.name||'Staff')+' has no email address, so nothing was emailed.');return true}
+  toast('Emailing the slip to '+(s.name||'staff')+'...');
+  const blob=await slipPdfBlob();if(!blob){toast('Could not create the PDF, so nothing was sent.');return false}
+  const res=await hookPost({filename:slipName()+'.pdf',pdf:await blobB64(blob),name:s.name,email:to,subject:fillTokens(S.rules.emailSubject||'{type} - {month}',m),body:fillTokens(S.rules.whatsappText,m)});
+  toast(res.email==='sent'?'Email sent to '+to+'.':(res.error||res.email||'The script did not confirm the email.'));return true;
+}
 function afterApprove(id){
-  if(!S.rules.autoShare||!S.rules.autoShare.on)return;
-  setTimeout(()=>{const sn=S.slips[id];if(!sn)return;shareSlip(S.staff[sn.staffId],snapModel(sn))},600);
+  const A=S.rules.autoShare;if(!A||!A.on)return;
+  setTimeout(async()=>{const sn=S.slips[id];if(!sn)return;const s=S.staff[sn.staffId],m=snapModel(sn);
+    if(A.url&&A.email!==false){try{if(await emailSend(s,m)){if(A.whatsapp!==false)shareSlip(s,m);return}}catch(e){toast('Could not reach the email script from here (blocked by the browser). Use the share box instead.')}}
+    shareSlip(s,m)},600);
 }
 function shareBar(){
   const x=U.share;if(!x)return '';
@@ -2062,6 +2126,7 @@ const TPL={
   signs:()=>({id:'sg'+uid(),kind:'blank',label:'Signature',name:'',title:'',show:true}),
   footerLines:()=>({id:'f'+uid(),text:'',bold:false}),
   perms:()=>({id:'pm'+uid(),kind:'out',from:'',to:'',outFrom:'',inUntil:'',note:''}),
+  workModes:()=>({id:'wm'+uid(),name:'New work mode',percent:80,aliases:''}),
   sheets:()=>({id:'gs'+uid(),name:'New sheet',url:'',countryId:'',note:'',tab:'FINAL-SHEET',headerRow:3}),
   dataRules:()=>({id:'dr'+uid(),name:'New data rule',type:'ignoreId',value:'',value2:'',on:true}),
   customRules:()=>({id:'r'+uid(),name:'New rule',kind:'ded',basis:'fixed',value:0,formula:'',enabled:true,scope:'all',countryId:S.rules.countries[0].id,staffIds:[]})
@@ -2172,6 +2237,7 @@ document.addEventListener('click',ev=>{
     case 'gsDelAsk':GS.del=+v;render();break;
     case 'gsDelNo':GS.del=null;render();break;
     case 'gsDel':gsWrite('del',+v);break;
+    case 'testHook':{U.hookMsg='Sending a test...';render();hookPost({test:true}).then(r=>{U.hookMsg='Script answered: '+JSON.stringify(r);render()}).catch(()=>{U.hookMsg='Could not reach the script. Check the web address. This only works from the website version, not inside claude.ai.';render()});break}
     case 'clearSheetData':{Object.keys(S.punches).forEach(id=>{if(S.punches[id].sheetDays){delete S.punches[id].sheetDays;Persist.put('punches',id)}});toast('Cleared the Google Sheet punches.');render();break}
     case 'addUnmatched':{const u=U.imp.unmatched[+v];const id=uid();S.staff[id]={id,name:u.name||('ID '+u.id),punchId:u.id||'',countryId:R.countries[0].id,active:true};Persist.put('staff',id);toast('Added. Open Staff to fill in salary details, then read the file again.');U.imp=null;render();break}
     case 'addItem':getPath(R,v).push(TPL[v.split('.').pop()]());Persist.put('rules');render();break;
