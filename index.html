@@ -384,6 +384,8 @@ function normalizeRules(r){
   if(!out.emailSubject)out.emailSubject='{type} - {month}';
   if(!out.leaveFormula)out.leaveFormula='basic / pay_days * days';
   if(out.wfhPercent==null||out.wfhPercent==='')out.wfhPercent=60;
+  if(out.leaveWords==null)out.leaveWords='leave, absent';
+  out.wfhLeaveFull=false;
   if(!out.wfhDedLabel||out.wfhDedLabel==='Work from home (reduced pay)')out.wfhDedLabel='Work from home ({pct}% of the deduction)';
   if(!Array.isArray(out.workModes)||!out.workModes.length)out.workModes=[{id:'office',name:'Work from office',percent:100,aliases:''},{id:'wfh',name:'Work from home',percent:num(out.wfhPercent)||60,aliases:'wfh, work from home, work from howe'}];
   if(!out.whatsappText)out.whatsappText=DEFAULT_RULES().whatsappText;
@@ -410,7 +412,7 @@ function cycleRange(ym,rules){
   return {start:new Date(y,m-2,rules.cycleStartDay),end:new Date(y,m-1,rules.cycleEndDay)};
 }
 function salaryTotal(s){
-  return round2(num(s.basic)+num(s.incremented)+num(s.allowances)+num(s.accommodation));
+  return round2(num(s.basic)+num(s.incremented)+num(s.allowances)+num(s.accommodation)+(s.extras||[]).filter(x=>x.kind!=='addition').reduce((a,x)=>a+num(x.amount),0));
 }
 
 /* ---------- formulas for custom rules (no eval) ---------- */
@@ -479,6 +481,7 @@ function modeFromText(rules,txt){
   if(/^w ?f ?h$/.test(t)||/^work from ho/.test(t)||/^work from hom/.test(t)||/^wfh /.test(t)){const w=modeById(rules,'wfh');if(w)return w}
   return null;
 }
+function isLeaveWord(rules,txt){const t=normTxt(txt);if(!t)return false;return String(rules.leaveWords||'').split(',').map(normTxt).filter(Boolean).includes(t)}
 /* ---------- one day ---------- */
 function evalDay(dateStr,times,manual,override,staff,rules,base,mark){
   const d=parseYmd(dateStr),dow=d.getDay();
@@ -488,14 +491,18 @@ function evalDay(dateStr,times,manual,override,staff,rules,base,mark){
   if((base.vacs||[]).some(v=>v.from&&v.to&&dateStr>=v.from&&dateStr<=v.to)){r.status='vacation';r.note='On vacation (leave salary)';return r}
   const wf=wfhFor(staff,rules,dateStr);
   const wfhDay=(pc,note)=>{r.status='wfh';r.wfhPct=pc;r.deduct=base.daily*Math.max(0,1-pc/100);r.note=note+' ('+pc+'% pay)';return r};
+  /* the percent of a staff member whose own work mode pays less than 100% (null for office staff) */
+  let staffPc=null,staffModeName='';
+  {const dm=modeById(rules,staff.workMode);if(dm){const own=staff.workPct!==''&&staff.workPct!=null&&isFinite(+staff.workPct);const pc=own?num(staff.workPct):num(dm.percent);if(pc<100){staffPc=pc;staffModeName=dm.name}}}
   if(wf&&(!override||override==='auto'||override==='wfh')){r.wfhPct=wf.percent;r.status='wfh';r.deduct=base.daily*Math.max(0,1-wf.percent/100);r.note='Work from home ('+wf.percent+'% pay)'+(wf.note?' \u00b7 '+wf.note:'');return r}
-  if(override==='wfh')return wfhDay(wfhDefault(rules),'Work from home');
+  if(override==='wfh')return wfhDay(staffPc!=null?staffPc:wfhDefault(rules),'Work from home');
   if(/^mode:/.test(override||'')){const m=modeById(rules,override.slice(5));if(m&&num(m.percent)<100)return wfhDay(num(m.percent),m.name)}
-  const markMode=(!override||override==='auto')&&mark?modeById(rules,mark):null;
-  if(markMode&&num(markMode.percent)<100)return wfhDay(num(markMode.percent),markMode.name+' (from the sheet)');
+  const auto=!override||override==='auto';
+  const markMode=auto&&mark&&mark!=='leave'?modeById(rules,mark):null;
+  if(markMode&&num(markMode.percent)<100){wfhDay(staffPc!=null?staffPc:num(markMode.percent),markMode.name+' (from Attendance)');if(staffPc!=null)r.deduct*=(base.dayScale||1);return r}
+  const leaveMark=auto&&mark==='leave';
   /* a staff member whose work mode pays less than 100% is paid that percent for every day of the month; weekly offs and holidays still show as such but are counted and paid as work from home */
-  let dmPct=null,dmName='';
-  if(!override||override==='auto'){const dm=modeById(rules,staff.workMode);if(dm){const own=staff.workPct!==''&&staff.workPct!=null&&isFinite(+staff.workPct);const pc=own?num(staff.workPct):num(dm.percent);if(pc<100){dmPct=pc;dmName=dm.name}}}
+  const dmPct=auto?staffPc:null,dmName=staffModeName;
   const wfhOff=()=>{if(dmPct==null)return;r.wfhOff=true;r.wfhPct=dmPct;r.deduct=base.daily*Math.max(0,1-dmPct/100)*(base.dayScale||1);r.note=(r.note?r.note+' \u00b7 ':'')+dmName+' ('+dmPct+'% pay)'};
   const t=times.slice().sort();
   if(t.length){
@@ -505,18 +512,23 @@ function evalDay(dateStr,times,manual,override,staff,rules,base,mark){
   }
   const hol=base.hols.find(h=>h.date===dateStr);
   const ov=override&&override!=='auto'?override:null;
+  /* leave day of a reduced-pay (work from home) staff member: the day loses the pay the person actually earns, i.e. the work-mode percent of the day, shown on the leave line; the rest of the day is already cut by the work-from-home line */
+  const leaveDay=()=>{const sc=base.dayScale||1;const shf=shiftsFor(rules,staff,dateStr).find(sh=>(sh.days||[]).includes(dow));const paidL=Math.min(1,Math.max(0,num(shf&&shf.leavePaid)));const lostL=rules.absentDays*(1-paidL);r.lost=lostL;r.shift=shf?shf.name:'';r.status='absent';r.deduct=base.daily*lostL*staffPc/100;r.wfhExtra=base.daily*Math.max(0,1-staffPc/100)*sc;r.wfhPct=staffPc;r.note=staffModeName+' ('+staffPc+'% pay) \u00b7 leave'+(paidL?' \u00b7 Paid '+paidL+' day':'');return r};
+  if(ov==='absent'&&staffPc!=null)return leaveDay();
   if(ov==='holiday'||(!ov&&hol)){r.status='holiday';r.note=hol?hol.name:'';wfhOff();return r}
   const myShifts=shiftsFor(rules,staff,dateStr);
   const shift=myShifts.find(sh=>(sh.days||[]).includes(dow));
   if(!ov&&!shift){r.status='off';wfhOff();return r}
   const sched=shift||myShifts[0]||rules.shifts[0];
   r.shift=sched?sched.name:'';
-  if(dmPct!=null&&!ov){wfhDay(dmPct,dmName);r.deduct*=(base.dayScale||1);return r}
+  /* work-from-home staff: a working day with nothing in Attendance (blank) or the word LEAVE is a leave day */
+  const fullLeave=false;
+  if(dmPct!=null&&!ov&&!fullLeave){if((leaveMark||(!t.length&&!mark)))return leaveDay();wfhDay(dmPct,dmName);r.deduct*=(base.dayScale||1);return r}
   let st;
   if(ov==='present')st='ontime';
   else if(ov==='late')st='late';
   else if(ov==='half')st='half';
-  else if(ov==='absent')st='absent';
+  else if(ov==='absent'||(leaveMark&&dmPct==null))st='absent';
   else if(ov==='paidleave')st='paidleave';
   else if(/^cat:/.test(ov||'')){st='cat';r.cat=ov.slice(4)}
   else if(!r.in)st='absent';
@@ -679,7 +691,7 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
     if(r.status==='wfh'){c.wfh++;c.wfhAmt+=r.deduct;c.wfhLost=(c.wfhLost||0)+(daily>0?r.deduct/daily:1-(r.wfhPct||0)/100);(c.wfhPcts=c.wfhPcts||{})[r.wfhPct]=1;c.dates.wfh.push(ds)}
     if(r.status==='cat'){const k=r.cat;const o=c.cats[k]||(c.cats[k]={n:0,amt:0,label:r.catLabel||k});o.n++;o.amt+=r.deduct}
     if(r.status==='half'){c.half++;c.dates.half.push(ds);if(r.alsoLate){c.late++;c.lateAmt+=r.lateAmt;c.halfAmt+=r.deduct-r.lateAmt}else c.halfAmt+=r.deduct}
-    if(r.status==='absent'){c.dates.absent.push(ds);c.absent++;c.absentAmt+=r.deduct;c.absentLost+=(r.lost!=null?r.lost:rules.absentDays)}
+    if(r.status==='absent'){if(r.wfhExtra){c.wfhAmt+=r.wfhExtra;(c.wfhPcts=c.wfhPcts||{})[r.wfhPct]=1}c.dates.absent.push(ds);c.absent++;c.absentAmt+=r.deduct;c.absentLost+=(r.lost!=null?r.lost:rules.absentDays)}
     if(r.status==='vacation'){c.vacation++;c.dates.vacation.push(ds)}
     if(r.status==='left')c.left++;
     if(r.note==='Single punch')c.single++;
@@ -705,6 +717,7 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
   const adds=[],deds=[];
   const SL=slipLines(rules,staff);
   SL.add.forEach(l=>{const e=(entry.add||{})[l.id]||{};adds.push({id:l.id,label:l.label,month:e.month||'',amount:round2(num(e.amount)),std:true})});
+  (staff.extras||[]).filter(x=>x.kind==='addition').forEach(x=>adds.push({id:x.id,label:x.label||'Addition',month:'',amount:round2(num(x.amount)),fixed:true}));
   (entry.extra||[]).filter(x=>x.kind==='add').forEach(x=>adds.push({label:x.label||'Addition',month:x.month||'',amount:round2(num(x.amount))}));
   deds.push({label:LB.dedLeave||'Number of days leave taken',detail:c.absent?c.absent+(c.absent===1?' day':' days')+(c.single?' ('+c.single+' single punch)':''):'0',amount:round2(c.absentAmt)});
   if(c.half)deds.push({label:LB.dedHalf||'Half-day cut',detail:String(c.half),amount:round2(c.halfAmt)});
@@ -872,6 +885,9 @@ function parseRows(rows,rules){
       if(dt&&!date)date=dt;
       if(tm.length)times.push(...tm);
       if(dt||tm.length)continue;
+      const wm=modeFromText(rules,c);
+      if(wm&&Number(wm.percent)<100){if(!times.includes('@'+wm.id))times.push('@'+wm.id);continue}
+      if(isLeaveWord(rules,c)){if(!times.includes('@leave'))times.push('@leave');continue}
       if(id===null&&/^[A-Za-z0-9_-]{1,12}$/.test(c)&&/\d/.test(c))id=c.replace(/^0+(?=\d)/,'');
       else if(name===null&&/[A-Za-z]{2,}/.test(c)&&!SKIPWORDS.test(c))name=c;
     }
@@ -1100,13 +1116,13 @@ const fmtPaid=iso=>{try{const d=new Date(iso);return fmtD(ymd(d))}catch(e){retur
 /* ---------------- paid slip archive ---------------- */
 function makeSnap(s,ym,c,e){
   return {staffId:s.id,ym,paidAt:new Date().toISOString(),cur:c.cur,
-    staff:{name:s.name,designation:s.designation||'',branch:s.branch||'',joiningDate:s.joiningDate||'',empNo:s.empNo||'',basic:num(s.basic),incremented:num(s.incremented),allowances:num(s.allowances),accommodation:num(s.accommodation),lastIncDate:s.lastIncDate||'',lastIncAmount:num(s.lastIncAmount)},
+    staff:{name:s.name,designation:s.designation||'',branch:s.branch||'',joiningDate:s.joiningDate||'',empNo:s.empNo||'',basic:num(s.basic),incremented:num(s.incremented),allowances:num(s.allowances),accommodation:num(s.accommodation),lastIncDate:s.lastIncDate||'',lastIncAmount:num(s.lastIncAmount),extras:clone(s.extras||[])},
     calc:{dept:c.dept,parts:c.parts,total:c.total,payDays:c.payDays,daysWorked:c.daysWorked,fullDays:c.fullDays,cycleDays:c.cycleDays,counts:c.counts,adds:c.adds,deds:c.deds,addTotal:c.addTotal,dedTotal:c.dedTotal,gross:c.gross,net:c.net,cur:c.cur,startStr:ymd(c.start),endStr:ymd(c.end)},
     notes:e.notes||'',company:clone(S.rules.company),design:designForSnap('month')};
 }
 function liveModel(s,c,ym){
   const e=getEntry(s.id,ym);
-  return {id:s.id,name:s.name,designation:s.designation,branch:s.branch,joiningDate:s.joiningDate,empNo:s.empNo,basic:s.basic,incremented:s.incremented,allowances:s.allowances,accommodation:s.accommodation,lastIncDate:s.lastIncDate,lastIncAmount:s.lastIncAmount,photo:s.photo,c,ym,cur:c.cur,status:e.status||'Pending',notes:e.notes||'',company:S.rules.company,design:designFor('month'),startStr:ymd(c.start),endStr:ymd(c.end)};
+  return {id:s.id,name:s.name,designation:s.designation,branch:s.branch,joiningDate:s.joiningDate,empNo:s.empNo,basic:s.basic,incremented:s.incremented,allowances:s.allowances,accommodation:s.accommodation,lastIncDate:s.lastIncDate,lastIncAmount:s.lastIncAmount,extras:s.extras||[],photo:s.photo,c,ym,cur:c.cur,status:e.status||'Pending',notes:e.notes||'',company:S.rules.company,design:designFor('month'),startStr:ymd(c.start),endStr:ymd(c.end)};
 }
 function snapModel(sn){
   const st=S.staff[sn.staffId];
@@ -1226,8 +1242,9 @@ function slipSections(m){
   const sec={};
   sec.employee=D.show.employee===false?'':`<div class="sl-emp">${D.showPhoto===false?'':`<div class="sl-ph">${safeImg(m.photo)?`<img alt="" src="${esc(m.photo)}">`:`<span>${esc(initials(m.name))}</span>`}</div>`}<div class="sl-grid">${D.empFields.filter(f=>f.show!==false).map(f=>`<div><span class="k">${esc(f.label)}</span><span class="v">${empVal(m,f)||'&nbsp;'}</span></div>`).join('')}</div></div>`;
   const tiles=D.structure.filter(f=>f.show!==false).slice();
+  if(kind==='month'){const ex=(m.extras||[]).filter(x=>x.kind!=='addition'&&(x.label||num(x.amount))).map(x=>({key:'extra',label:x.label||'Allowance',amt:num(x.amount)}));if(ex.length){const ti=tiles.findIndex(t=>t.key==='total');tiles.splice(ti<0?tiles.length:ti,0,...ex)}}
   if(kind==='month'&&(c.counts||{}).workPct!=null&&D.show.structure!==false)tiles.push({key:'wfhpay',label:'Work from home pay ('+c.counts.workPct+'% of total salary)'});
-  sec.structure=D.show.structure===false||!tiles.length?'':`<div class="sl-struct" style="grid-template-columns:repeat(${tiles.length},1fr)">${tiles.map(f=>{const v=f.key==='custom'?esc(f.value||''):f.key==='wfhpay'?money(round2(c.total*c.counts.workPct/100)):money(f.key==='total'?c.total:m[f.key]);return `<div><small>${esc(f.label)}${f.key==='total'?' ('+esc(cur)+')':''}</small><b>${v}</b></div>`}).join('')}</div>`;
+  sec.structure=D.show.structure===false||!tiles.length?'':`<div class="sl-struct" style="grid-template-columns:repeat(${tiles.length},1fr)">${tiles.map(f=>{const v=f.key==='custom'?esc(f.value||''):f.key==='extra'?money(f.amt):f.key==='wfhpay'?money(round2(c.total*c.counts.workPct/100)):money(f.key==='total'?c.total:m[f.key]);return `<div><small>${esc(f.label)}${f.key==='total'?' ('+esc(cur)+')':''}</small><b>${v}</b></div>`}).join('')}</div>`;
   const pr=slipParts(m,D);
   if(D.show.particulars===false||!pr.length)sec.particulars='';
   else if(D.particularsLayout==='column')sec.particulars=`<div class="sl-sec"><h3>${esc(L.particulars)}</h3><table><tbody>${pr.map(r=>`<tr><td>${r.label}</td><td class="n">${r.value}</td></tr>`).join('')}</tbody></table></div>`;
@@ -1474,6 +1491,9 @@ function renderModal(){
    ${f('Date of joining','joiningDate','date')}${f('Employee no.','empNo')}${f('Machine ID (punch ID)','punchId')}${f('WhatsApp number (with or without country code)','phone','tel')}${f('Email address','email','email')}<label class="lbl"><span>Work mode (applies to every working day)</span><select data-d="workMode">${opts([['','Work from office (full pay)'],...(S.rules.workModes||[]).filter(m=>num(m.percent)<100).map(m=>[m.id,m.name+' ('+m.percent+'%)'])],d.workMode||'')}</select></label><label class="lbl"><span>Paid % of this person's salary (blank = the mode's percent)</span><input type="number" step="any" inputmode="decimal" data-d="workPct" value="${esc(d.workPct??'')}" placeholder="e.g. 80"></label></div>
    <div class="sep"></div>
    <div class="grid2">${f('Basic salary ('+esc(cur)+')','basic','number')}${f('Other allowances ('+esc(cur)+')','allowances','number')}${f('Accommodation ('+esc(cur)+')','accommodation','number')}${f('Incremented salary ('+esc(cur)+')','incremented','number')}${f('Last incremented date','lastIncDate','date')}${f('Last incremented amount ('+esc(cur)+')','lastIncAmount','number')}</div>
+   <div class="cardhead" style="margin-top:12px"><b class="small">More allowances and additions</b><button class="btn sm" data-act="addExtra">Add</button></div>
+   <p class="muted small" style="margin:4px 0 0">An <b>allowance</b> is part of the total salary and shows as its own box under Salary structure on the slip. An <b>addition</b> is paid on top every month and shows in the Additions table of the slip.</p>
+   ${(d.extras||[]).map((x,i)=>`<div class="ruleblock" style="margin-top:8px"><div class="inl"><label class="lbl"><span>Name</span><input type="text" data-dl="extras.${i}.label" value="${esc(x.label||'')}" placeholder="e.g. Fuel allowance"></label><label class="lbl" style="max-width:150px"><span>Amount (${esc(cur)})</span><input type="number" step="any" inputmode="decimal" data-dl="extras.${i}.amount" value="${esc(x.amount??'')}"></label><label class="lbl" style="max-width:190px"><span>Type</span><select data-dl="extras.${i}.kind">${opts([['allowance','Allowance (in total salary)'],['addition','Addition (every month)']],x.kind||'allowance')}</select></label><button class="btn sm bad" data-act="delExtra" data-v="${i}">Delete</button></div></div>`).join('')}
    <p class="muted small" style="margin:8px 0 0">Total salary = basic + allowances + accommodation + incremented salary: <b>${esc(cur)} ${money(salaryTotal(d))}</b></p>
    <div class="sep"></div>
    <div class="sep"></div>
@@ -1589,6 +1609,7 @@ function gsParse(values,x,si){
     let mode=null;cells.forEach((z,k)=>{if(z&&!times[k]&&!mode)mode=modeFromText(S.rules,z)});
     if(!mode&&!times.some(Boolean))mode=modeFromText(S.rules,g(c.notes));
     if(mode&&num(mode.percent)>=100)mode=null;
+    let lv=false;if(!mode&&!times.some(Boolean)){lv=[...cells,g(c.notes)].some(z=>z&&isLeaveWord(S.rules,z));if(lv)mode={id:'leave',percent:0}}
     if(!mode&&cells.some((z,k)=>z&&!times[k]))marks++;
     out.push({sheet:si,row:h+r,key:String(v[0]||''),name:g(c.name),date,cells,times:times.filter(Boolean),notes:g(c.notes),mid:g(c.mid),mode:mode?mode.id:null});
   }
@@ -1810,7 +1831,7 @@ function viewRules(){
    <details style="margin-top:10px"><summary><b class="small">Setup guide</b></summary><ol class="small" style="line-height:1.7;margin:8px 0 0;padding-left:18px"><li>Sign in to Google as <b>finance@excellanzeducation.org</b>, open script.google.com, choose New project and paste the script file.</li><li>Project Settings > Script properties: add <code>SECRET</code> with any word.</li><li>Deploy > New deployment > Web app: Execute as <b>Me</b>, who has access <b>Anyone</b>. Allow the permissions. Copy the web address here, and enter the same secret word.</li><li>Press "Send a test", then approve a slip. Staff need an email address on their record.</li></ol></details></div>
   <div class="card"><div class="cardhead"><h3>Your own deduction categories</h3>${add('dedCats','Add category')}</div><p class="muted small" style="margin:0 0 12px">Extra kinds of cut, for example "Grace-time fine" or "Early-leave fine". Choose a category as the result of a timing rule in a shift, or pick it as an Override on a day in the Attendance tab. Each category prints as its own deduction row on the slip.</p><div class="stack" style="gap:10px">${(R.dedCats||[]).map((x,i)=>`<div class="inl"><label class="lbl"><span>Category name (printed on slip)</span><input type="text" data-r="dedCats.${i}.label" value="${esc(x.label||'')}"></label><label class="lbl" style="max-width:230px"><span>Each time it happens</span><select data-r="dedCats.${i}.type">${opts([['amount','Cut a fixed amount'],['days','Cut days of salary']],x.type)}</select></label><label class="lbl" style="max-width:130px"><span>${x.type==='days'?'Days':'Amount'}</span><input type="number" step="any" inputmode="decimal" data-r="dedCats.${i}.value" value="${esc(x.value??0)}"></label>${del('dedCats',i)}</div>`).join('')||'<span class="muted small">None yet.</span>'}</div></div>
   <div class="card"><div class="cardhead"><h3>Work modes (office, work from home ...)</h3>${add('workModes','Add work mode')}</div>
-   <div class="grid2" style="margin-bottom:12px">${t('Deduction line name on the slip (use {pct} for the percent deducted)','wfhDedLabel')}</div><p class="muted small" style="margin:0 0 12px">Each mode has a name and the percent of the day's salary that is paid. Work from office is 100%. Choose a mode on a staff member's record to apply it to every working day, give it for a range of dates (Staff record), set it for one day in Attendance, or let the Google Sheet do it: any cell that says one of the words below (for example WFH, work from home, Work From Howe) counts as that mode instead of a missing punch. The day counts as worked and is paid at the percent.</p>
+   <div class="grid2" style="margin-bottom:12px">${t('Deduction line name on the slip (use {pct} for the percent deducted)','wfhDedLabel')}${t('Words in Attendance that mean leave (separate with commas)','leaveWords')}</div><p class="muted small" style="margin:0 0 12px">Work from home staff: a leave day (Absent in Attendance, a leave word in the sheet, or a blank working day) takes off only the work-from-home percent of that day's salary.</p><p class="muted small" style="margin:0 0 12px">Each mode has a name and the percent of the day's salary that is paid. Work from office is 100%. Choose a mode on a staff member's record to apply it to every working day, give it for a range of dates (Staff record), set it for one day in Attendance, or let the Google Sheet do it: any cell that says one of the words below (for example WFH, work from home, Work From Howe) counts as that mode instead of a missing punch. The day counts as worked and is paid at the percent.</p>
    <div class="stack" style="gap:10px">${(R.workModes||[]).map((x,i)=>`<div class="ruleblock"><div class="inl"><label class="lbl"><span>Mode name</span><input type="text" data-r="workModes.${i}.name" value="${esc(x.name||'')}"></label><label class="lbl" style="max-width:150px"><span>Paid percent</span><input type="number" step="any" inputmode="decimal" data-r="workModes.${i}.percent" value="${esc(x.percent??'')}"></label><button class="btn sm bad" data-act="delItem" data-v="workModes:${i}">Delete</button></div><label class="lbl"><span>Words in the sheet that mean this mode (separate with commas)</span><input type="text" data-r="workModes.${i}.aliases" value="${esc(x.aliases||'')}" placeholder="wfh, work from home"></label></div>`).join('')||'<p class="muted small" style="margin:0">No modes. Everyone is paid in full.</p>'}</div></div>
   <div class="card"><div class="cardhead"><h3>Departments and slip templates</h3>${add('departments','Add department')}</div><p class="muted small" style="margin:0 0 12px">Each department gets its own slip: extra salary particulars, additions and deductions that appear only for staff in that department. Choose a department on each Staff record.</p><div class="stack" style="gap:12px">${deptCards}</div></div>
   <div class="card"><h3>Lines on every slip (all departments)</h3><div class="grid2"><div class="stack" style="gap:8px"><div class="cardhead" style="margin:0"><b class="small">Additions</b>${add('addLines','Add')}</div>${lines(R.addLines,'addLines')}</div><div class="stack" style="gap:8px"><div class="cardhead" style="margin:0"><b class="small">Deductions</b>${add('dedLines','Add')}</div>${lines(R.dedLines,'dedLines')}</div></div></div>
@@ -2176,6 +2197,7 @@ document.addEventListener('click',ev=>{
     case 'saveStaff':{
       const d=U.draft;if(!String(d.name||'').trim()){toast('Enter the employee name.');break}
       ['basic','allowances','accommodation','incremented','lastIncAmount'].forEach(k=>{if(d[k]===''||d[k]==null)delete d[k];else d[k]=num(d[k])});
+      d.extras=(d.extras||[]).filter(x=>String(x.label||'').trim()||num(x.amount)).map(x=>({id:x.id,label:String(x.label||'').trim(),amount:num(x.amount),kind:x.kind==='addition'?'addition':'allowance'}));if(!d.extras.length)delete d.extras;
       d.vacations=(d.vacations||[]).filter(v=>v.from&&v.to&&v.to>=v.from);
       d.wfh=(d.wfh||[]).filter(v=>v.from&&v.to&&v.to>=v.from);
       if(d.permissions&&!d.permissions.length)delete d.permissions;if(d.wfh&&!d.wfh.length)delete d.wfh;
@@ -2215,6 +2237,8 @@ document.addEventListener('click',ev=>{
       const id='c'+uid();R.countries.push({id,name:P[0],currency:P[1],lateCut:0,dialCode:P[2]});
       R.shifts.push(Object.assign(TPL.shifts(),{name:'Sunday to Thursday',countryId:id,days:[0,1,2,3,4],start:'08:00',end:'17:00',lateUntil:'08:30',firstHalfFrom:'13:00',halfFrom:'13:00',halfTo:'16:59'}));
       Persist.put('rules');toast(P[0]+' added with a Sunday to Thursday shift. Check its timings and late cut.');render();break}
+    case 'addExtra':(U.draft.extras=U.draft.extras||[]).push({id:'x'+uid(),label:'',amount:'',kind:'allowance'});renderModal();break;
+    case 'delExtra':U.draft.extras.splice(+v,1);renderModal();break;
     case 'addPerm':(U.draft.permissions=U.draft.permissions||[]).push(TPL.perms());renderModal();break;
     case 'delPerm':U.draft.permissions.splice(+v,1);renderModal();break;
     case 'addWfh':(U.draft.wfh=U.draft.wfh||[]).push({id:'w'+uid(),from:'',to:'',percent:'',note:''});renderModal();break;
@@ -2284,7 +2308,7 @@ document.addEventListener('change',ev=>{
     Persist.put('staff',st.id);render();return}
   if(t.dataset.dl!==undefined){
     setPath(U.draft,t.dataset.dl,t.value);
-    if(/\.kind$/.test(t.dataset.dl))renderModal();
+    if(/\.(kind|amount)$/.test(t.dataset.dl))renderModal();
     return}
   if(t.dataset.d!==undefined){
     const k=t.dataset.d;
