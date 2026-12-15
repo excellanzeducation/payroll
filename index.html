@@ -386,6 +386,9 @@ function normalizeRules(r){
   if(out.wfhPercent==null||out.wfhPercent==='')out.wfhPercent=60;
   if(out.leaveWords==null)out.leaveWords='leave, absent';
   out.wfhLeaveFull=false;
+  {const d={csSal:['Basic Salary','Accommodation','Other Allowances'],csPar:['Total Number of Days','Total Number of Days Worked'],csAdd:['Admission Commission','Repayment Commission','Game','Others'],csDed:['Number of days Leave Taken','Active Calls','DWR','Others']};
+  const cs=out.customSlip=(out.customSlip&&typeof out.customSlip==='object')?out.customSlip:{};
+  Object.keys(d).forEach(k=>{if(!Array.isArray(cs[k]))cs[k]=d[k].map((l,i)=>({id:k+(i+1),label:l}))})}
   if(!out.wfhDedLabel||out.wfhDedLabel==='Work from home (reduced pay)')out.wfhDedLabel='Work from home ({pct}% of the deduction)';
   if(!Array.isArray(out.workModes)||!out.workModes.length)out.workModes=[{id:'office',name:'Work from office',percent:100,aliases:''},{id:'wfh',name:'Work from home',percent:num(out.wfhPercent)||60,aliases:'wfh, work from home, work from howe'}];
   if(!out.whatsappText)out.whatsappText=DEFAULT_RULES().whatsappText;
@@ -1066,7 +1069,40 @@ function ensureEntry(sid,ym){
   return d.cycles[ym]||(d.cycles[ym]={});
 }
 const pdays=sid=>{const d=S.punches[sid]||{};return (S.rules.punchSource==='sheet'?d.sheetDays:d.days)||{}};
-const calc=(s,ym)=>calcMonth(s,ym,S.rules,pdays(s.id),getEntry(s.id,ym));
+const calc=(s,ym)=>{const c=calcMonth(s,ym,S.rules,pdays(s.id),getEntry(s.id,ym));return s.payType==='custom'?customCalc(s,ym,c):c};
+/* commission / custom-slip staff: everything on the slip is typed in, nothing comes from attendance */
+function customCalc(s,ym,c){
+  const R=S.rules,cs=R.customSlip||{},e=(getEntry(s.id,ym).custom)||{},cat=e.cat||{};
+  const has=x=>String(x.label||'').trim()||num(x.amount);
+  const tiles=(cs.csSal||[]).map(k=>({label:k.label,amount:round2(num((cat.sal||{})[k.id]))})).filter(x=>x.amount)
+    .concat((e.tiles||[]).filter(has).map(x=>({label:String(x.label||'').trim(),amount:round2(num(x.amount))})));
+  const adds=(cs.csAdd||[]).map(k=>{const v=(cat.add||{})[k.id]||{};return {label:k.label,month:v.month||'',amount:round2(num(v.amount))}})
+    .concat((e.adds||[]).filter(has).map(x=>({label:String(x.label||'').trim(),month:x.month||'',amount:round2(num(x.amount))})));
+  const deds=(cs.csDed||[]).map(k=>{const v=(cat.ded||{})[k.id]||{};return {label:k.label,detail:v.detail||'',amount:round2(num(v.amount))}})
+    .concat((e.deds||[]).filter(has).map(x=>({label:String(x.label||'').trim(),detail:x.detail||'',amount:round2(num(x.amount))})));
+  const parts=(cs.csPar||[]).map(k=>({label:k.label,value:String((cat.par||{})[k.id]??'')})).filter(x=>x.value.trim())
+    .concat((e.parts||[]).filter(x=>String(x.label||'').trim()||String(x.value||'').trim()).map(x=>({label:String(x.label||'').trim(),value:String(x.value||'')})));
+  const total=round2(tiles.reduce((q,x)=>q+x.amount,0)),addTotal=round2(adds.reduce((q,x)=>q+x.amount,0)),dedTotal=round2(deds.reduce((q,x)=>q+x.amount,0));
+  /* the percent applies to the salary details only, never to additions or deductions */
+  const pctRaw=e.pct!==undefined&&e.pct!==''?e.pct:s.customPct;
+  const pct=pctRaw===undefined||pctRaw===''||!isFinite(+pctRaw)?100:Math.max(0,num(pctRaw));
+  const slug=t=>String(t||'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'');
+  const V={salary:total,percent:pct,additions:addTotal,deductions:dedTotal};
+  const seen={};const put=(pre,label,val)=>{const k=slug(label);if(!k||/^\d/.test(k))return;V[pre+'_'+k]=val;seen[k]=(seen[k]||0)+1;(V['\u0000'+k]=V['\u0000'+k]||[]).push(val)};
+  tiles.forEach(x=>put('sal',x.label,x.amount));adds.forEach(x=>put('add',x.label,x.amount));deds.forEach(x=>put('ded',x.label,x.amount));
+  parts.forEach(x=>put('par',x.label,num(String(x.value).replace(/,/g,''))));
+  Object.keys(seen).forEach(k=>{if(seen[k]===1)V[k]=V['\u0000'+k][0]});Object.keys(V).forEach(k=>{if(k[0]==='\u0000')delete V[k]});
+  let err='';const fml=(own,rule,vars)=>{const f=String(own||'').trim()||String(rule||'').trim();if(!f)return null;try{return evalFormula(f,vars)}catch(ex){err=ex.message;return null}};
+  const payF=fml(s.customPayFormula,cs.payFormula,V);
+  const pay=payF!=null?round2(payF):round2(total*pct/100);
+  V.payable=pay;
+  const gross=round2(pay+addTotal);
+  const netF=fml(s.customNetFormula,cs.netFormula,V);
+  c.customErr=err;
+  c.custom=true;c.customTiles=tiles;c.customPct=pct;c.customPay=pay;c.parts=parts;c.total=total;c.adds=adds;c.deds=deds;c.addTotal=addTotal;c.dedTotal=dedTotal;c.gross=gross;c.net=roundNetAmt(R,netF!=null?netF:gross-dedTotal);c.customVars=Object.keys(V);
+  const cn=c.counts||(c.counts={});Object.keys(cn).forEach(k=>{if(typeof cn[k]==='number')cn[k]=0});delete cn.workPct;
+  return c;
+}
 const slipId=(sid,ym)=>sid+'_'+ym;
 function effective(s,ym){const sn=S.slips[slipId(s.id,ym)];return sn?{c:sn.calc,sn}:{c:calc(s,ym),sn:null}}
 const curOf=s=>staffCur(S.rules,s);
@@ -1117,7 +1153,7 @@ const fmtPaid=iso=>{try{const d=new Date(iso);return fmtD(ymd(d))}catch(e){retur
 function makeSnap(s,ym,c,e){
   return {staffId:s.id,ym,paidAt:new Date().toISOString(),cur:c.cur,
     staff:{name:s.name,designation:s.designation||'',branch:s.branch||'',joiningDate:s.joiningDate||'',empNo:s.empNo||'',basic:num(s.basic),incremented:num(s.incremented),allowances:num(s.allowances),accommodation:num(s.accommodation),lastIncDate:s.lastIncDate||'',lastIncAmount:num(s.lastIncAmount),extras:clone(s.extras||[])},
-    calc:{dept:c.dept,parts:c.parts,total:c.total,payDays:c.payDays,daysWorked:c.daysWorked,fullDays:c.fullDays,cycleDays:c.cycleDays,counts:c.counts,adds:c.adds,deds:c.deds,addTotal:c.addTotal,dedTotal:c.dedTotal,gross:c.gross,net:c.net,cur:c.cur,startStr:ymd(c.start),endStr:ymd(c.end)},
+    calc:{custom:c.custom,customTiles:c.customTiles,customPct:c.customPct,customPay:c.customPay,dept:c.dept,parts:c.parts,total:c.total,payDays:c.payDays,daysWorked:c.daysWorked,fullDays:c.fullDays,cycleDays:c.cycleDays,counts:c.counts,adds:c.adds,deds:c.deds,addTotal:c.addTotal,dedTotal:c.dedTotal,gross:c.gross,net:c.net,cur:c.cur,startStr:ymd(c.start),endStr:ymd(c.end)},
     notes:e.notes||'',company:clone(S.rules.company),design:designForSnap('month')};
 }
 function liveModel(s,c,ym){
@@ -1226,7 +1262,7 @@ function footHtml(D,m,co){
   if(D.show.footer===false)return '';
   const lines=(D.footerLines||[]).filter(x=>String(x.text||'').trim());
   const co1=D.footerCompany===false?'':`<b>${esc(co.footer)}</b>`;
-  const ls=lines.map((x,i)=>{const t=esc(fillTokens(x.text,m));return (i===0&&co1?co1+' &nbsp;\u00b7&nbsp; ':'')+(x.bold?`<b>${t}</b>`:t)});
+  const ls=lines.map((x,i)=>{const t=esc(fillTokens(x.text,m)).replace(m.c&&m.c.custom?/generated from the attendance machine records/i:/^$\b/,'prepared by the payroll department');return (i===0&&co1?co1+' &nbsp;\u00b7&nbsp; ':'')+(x.bold?`<b>${t}</b>`:t)});
   if(!ls.length&&co1)ls.push(co1);
   return ls.length?`<div class="sl-foot">${ls.map(x=>`<div>${x}</div>`).join('')}</div>`:'';
 }
@@ -1259,7 +1295,12 @@ function slipSections(m){
   (D.custom||[]).forEach(cs=>{sec['c:'+cs.id]=customHtml(cs,m,kind)});
   const accept=acceptHtml(D,m,kind);
   sec.sign=D.show.sign===false&&!accept?'':`<div class="sl-bottom">${accept}${D.show.sign===false?'':signsHtml(D,m,co)}</div>`;
-  if(kind==='month'&&sec.particulars&&D.showDayLists)sec.particulars+=dayLists(c,D);
+  if(c.custom){
+    const tl=(c.customTiles||[]).concat([{label:'Total salary ('+cur+')',amount:c.total}]).concat(c.customPct<100?[{label:'Salary payable ('+c.customPct+'% of total salary)',amount:c.customPay}]:[]);
+    sec.structure=D.show.structure===false?'':`<div class="sl-struct" style="grid-template-columns:repeat(${Math.min(tl.length,7)},1fr)">${tl.map(f=>`<div><small>${esc(f.label)}</small><b>${money(f.amount)}</b></div>`).join('')}</div>`;
+    sec.particulars=D.show.particulars===false||!(c.parts||[]).length?'':`<div class="sl-sec"><h3>${esc(L.particulars)}</h3><table><tbody>${c.parts.map(r=>`<tr><td>${esc(r.label)}</td><td class="n">${esc(r.value)}</td></tr>`).join('')}</tbody></table></div>`;
+  }
+  else if(kind==='month'&&sec.particulars&&D.showDayLists)sec.particulars+=dayLists(c,D);
   return sec;
 }
 function slipFrame(m,D,titleText,subHtml,body,fname){
@@ -1393,6 +1434,7 @@ function viewSlip(){
   if(U.slipType!=='month'){const vac=(s.vacations||[]).find(x=>x.id===U.slipType);if(vac)return viewLeave(s,vac)}
   const {c,sn}=effective(s,U.ym),e=getEntry(s.id,U.ym),R=S.rules;
   const lock=!!sn,dis=lock?'disabled':'';
+  if(s.payType==='custom')return viewCustom(s,c,sn,e,lock,dis);
   const SL=slipLines(R,s);
   const addIn=SL.add.map(l=>{const x=(e.add||{})[l.id]||{};return `<div class="inl"><label class="lbl"><span>${esc(l.label)}</span><input type="number" step="0.01" inputmode="decimal" ${dis} data-e="add.${esc(l.id)}.amount" value="${esc(x.amount??'')}"></label><label class="lbl" style="max-width:110px"><span>Month</span><input type="text" ${dis} data-e="add.${esc(l.id)}.month" value="${esc(x.month||'')}" placeholder="e.g. Oct"></label></div>`}).join('');
   const dedIn=SL.ded.map(l=>`<label class="lbl"><span>${esc(l.label)}</span><input type="number" step="0.01" inputmode="decimal" ${dis} data-e="ded.${esc(l.id)}" value="${esc((e.ded||{})[l.id]??'')}"></label>`).join('');
@@ -1416,6 +1458,36 @@ function viewSlip(){
   <div class="paper"><div class="sheetwrap">${slipHtml(model)}</div></div></div>`;
 }
 
+function viewCustom(s,c,sn,e,lock,dis){
+  const R=S.rules,cs=R.customSlip||{},cu=e.custom||{},cat=cu.cat||{};
+  const rowsOf=(k,fields)=>(cu[k]||[]).map((x,i)=>`<div class="inl">${fields.map(f=>`<label class="lbl" ${f.w?`style="max-width:${f.w}px"`:''}><span>${esc(f.l)}</span><input type="${f.t||'text'}" ${f.t==='number'?'step="0.01" inputmode="decimal"':''} ${dis} data-e="custom.${k}.${i}.${f.k}" value="${esc(x[f.k]??'')}"></label>`).join('')}<button class="btn sm bad" ${dis} data-act="delCu" data-v="${k}:${i}">Remove</button></div>`).join('');
+  const add=(k,l)=>`<div><button class="btn sm" ${dis} data-act="addCu" data-v="${k}">${esc(l)}</button></div>`;
+  const inp=(path,val,t,ph)=>`<input type="${t||'text'}" ${t==='number'?'step="0.01" inputmode="decimal"':''} ${dis} data-e="custom.cat.${path}" value="${esc(val??'')}" ${ph?`placeholder="${esc(ph)}"`:''}>`;
+  const g=(k,id)=>(cat[k]||{})[id];
+  const catRows=(list,k,kind)=>(list||[]).map(x=>{const v=g(k,x.id);
+    if(kind==='sal')return `<label class="lbl"><span>${esc(x.label)}</span>${inp('sal.'+x.id,v,'number')}</label>`;
+    if(kind==='par')return `<label class="lbl"><span>${esc(x.label)}</span>${inp('par.'+x.id,v)}</label>`;
+    const second=kind==='add'?['month','Month','e.g. Oct']:['detail','Details',''];
+    const vv=v||{};return `<div class="inl"><label class="lbl"><span>${esc(x.label)}</span>${inp(k+'.'+x.id+'.amount',vv.amount,'number')}</label><label class="lbl" style="max-width:150px"><span>${second[1]}</span>${inp(k+'.'+x.id+'.'+second[0],vv[second[0]],'text',second[2])}</label></div>`}).join('');
+  const lockNote=lock?`<div class="note">Approved on ${esc(fmtPaid(sn.paidAt))}. This is the archived slip, so its figures are frozen. Change the status to Pending to edit.</div>`:'';
+  const model=lock?snapModel(sn):liveModel(s,c,U.ym);
+  const pctVal=cu.pct!==undefined?cu.pct:'';
+  return `<div class="row spread" style="margin-bottom:14px"><div class="row">${staffSel()}${slipTypeSel(s)}${monthSel()}</div><div class="row"><button class="btn pri" data-act="pdf">Download PDF</button><button class="btn" data-act="html">Download printable HTML</button>${waBtn(s,model)}</div></div>
+  <div class="split"><div class="stack">${lockNote}
+   <div class="note">Custom slip (commission based). Nothing here comes from attendance. Net salary = salary payable + additions - deductions. The categories come from Rules > Custom slip categories, where you can add, edit and delete them.</div>
+   <div class="card"><h3>This month's slip (${esc(c.cur)})</h3><div class="stack" style="gap:12px">
+     <label class="lbl"><span>Payment status (Approved stores the slip)</span><select data-e="status">${opts([['Pending','Pending'],['Paid','Approved'],['Hold','Hold']],lock?'Paid':(e.status==='Paid'?'Pending':(e.status||'Pending')))}</select></label>
+     <div class="sep" style="margin:0"></div><b class="small">Salary details</b><div class="grid2">${catRows(cs.csSal,'sal','sal')}</div>${rowsOf('tiles',[{l:'Name',k:'label'},{l:'Amount',k:'amount',t:'number',w:130}])}${add('tiles','Add another salary detail')}
+     <label class="lbl" style="max-width:260px"><span>Percent of the total salary paid this month (blank = ${s.customPct!==undefined&&s.customPct!==''?esc(s.customPct)+'%, from the Staff record':'100%'})</span><input type="number" step="any" inputmode="decimal" ${dis} data-e="custom.pct" value="${esc(pctVal)}"></label>
+     ${c.customErr?`<div class="note warn">The formula could not be used (${esc(c.customErr)}), so the standard calculation is shown. Fix it in Rules > Custom slip categories or on the Staff record.</div>`:''}
+     <div class="muted small">The percent applies to the salary details only. Additions and deductions are not reduced. Total salary ${esc(c.cur)} ${money(c.total)}, payable ${esc(c.cur)} ${money(c.customPay)} (${esc(c.customPct)}%).</div>
+     <div class="sep" style="margin:0"></div><b class="small">Salary particulars</b><div class="grid2">${catRows(cs.csPar,'par','par')}</div>${rowsOf('parts',[{l:'Label',k:'label'},{l:'Value',k:'value'}])}${add('parts','Add another particular')}
+     <div class="sep" style="margin:0"></div><b class="small">Additions</b>${catRows(cs.csAdd,'add','add')}${rowsOf('adds',[{l:'Name',k:'label'},{l:'Month',k:'month',w:110},{l:'Amount',k:'amount',t:'number',w:130}])}${add('adds','Add another addition')}
+     <div class="sep" style="margin:0"></div><b class="small">Deductions</b>${catRows(cs.csDed,'ded','ded')}${rowsOf('deds',[{l:'Name',k:'label'},{l:'Details',k:'detail',w:150},{l:'Amount',k:'amount',t:'number',w:130}])}${add('deds','Add another deduction')}
+     <label class="lbl"><span>Remarks (printed on slip)</span><input type="text" ${dis} data-e="notes" value="${esc(e.notes||'')}"></label>
+   </div></div></div>
+  <div class="paper"><div class="sheetwrap">${slipHtml(model)}</div></div></div>`;
+}
 function viewArchive(){
   if(U.archId&&S.slips[U.archId]){
     const sn=S.slips[U.archId];
@@ -1488,7 +1560,7 @@ function renderModal(){
    <div class="grid2">${f('Employee name','name')}${f('Designation','designation')}${f('Branch','branch')}
    <label class="lbl"><span>Department (sets the slip template)</span><select data-d="deptId">${opts([['','No department'],...S.rules.departments.map(x=>[x.id,x.name])],d.deptId||'')}</select></label>
    <label class="lbl"><span>Country (sets currency and late cut)</span><select data-d="countryId">${opts(cOpts,d.countryId||S.rules.countries[0].id)}</select></label>
-   ${f('Date of joining','joiningDate','date')}${f('Employee no.','empNo')}${f('Machine ID (punch ID)','punchId')}${f('WhatsApp number (with or without country code)','phone','tel')}${f('Email address','email','email')}<label class="lbl"><span>Work mode (applies to every working day)</span><select data-d="workMode">${opts([['','Work from office (full pay)'],...(S.rules.workModes||[]).filter(m=>num(m.percent)<100).map(m=>[m.id,m.name+' ('+m.percent+'%)'])],d.workMode||'')}</select></label><label class="lbl"><span>Paid % of this person's salary (blank = the mode's percent)</span><input type="number" step="any" inputmode="decimal" data-d="workPct" value="${esc(d.workPct??'')}" placeholder="e.g. 80"></label></div>
+   <label class="lbl"><span>Salary slip type</span><select data-d="payType">${opts([['','Attendance based (normal)'],['custom','Custom slip (commission based, typed in by hand)']],d.payType||'')}</select></label>${d.payType==='custom'?f('Percent of total salary paid each month (blank = 100%)','customPct','number')+f('Salary payable formula for this person (blank = use Rules)','customPayFormula')+f('Net salary formula for this person (blank = use Rules)','customNetFormula'):''}${f('Date of joining','joiningDate','date')}${f('Employee no.','empNo')}${f('Machine ID (punch ID)','punchId')}${f('WhatsApp number (with or without country code)','phone','tel')}${f('Email address','email','email')}<label class="lbl"><span>Work mode (applies to every working day)</span><select data-d="workMode">${opts([['','Work from office (full pay)'],...(S.rules.workModes||[]).filter(m=>num(m.percent)<100).map(m=>[m.id,m.name+' ('+m.percent+'%)'])],d.workMode||'')}</select></label><label class="lbl"><span>Paid % of this person's salary (blank = the mode's percent)</span><input type="number" step="any" inputmode="decimal" data-d="workPct" value="${esc(d.workPct??'')}" placeholder="e.g. 80"></label></div>
    <div class="sep"></div>
    <div class="grid2">${f('Basic salary ('+esc(cur)+')','basic','number')}${f('Other allowances ('+esc(cur)+')','allowances','number')}${f('Accommodation ('+esc(cur)+')','accommodation','number')}${f('Incremented salary ('+esc(cur)+')','incremented','number')}${f('Last incremented date','lastIncDate','date')}${f('Last incremented amount ('+esc(cur)+')','lastIncAmount','number')}</div>
    <div class="cardhead" style="margin-top:12px"><b class="small">More allowances and additions</b><button class="btn sm" data-act="addExtra">Add</button></div>
@@ -1830,6 +1902,7 @@ function viewRules(){
    ${U.hookMsg?`<div class="note" style="margin-top:8px">${esc(U.hookMsg)}</div>`:''}
    <details style="margin-top:10px"><summary><b class="small">Setup guide</b></summary><ol class="small" style="line-height:1.7;margin:8px 0 0;padding-left:18px"><li>Sign in to Google as <b>finance@excellanzeducation.org</b>, open script.google.com, choose New project and paste the script file.</li><li>Project Settings > Script properties: add <code>SECRET</code> with any word.</li><li>Deploy > New deployment > Web app: Execute as <b>Me</b>, who has access <b>Anyone</b>. Allow the permissions. Copy the web address here, and enter the same secret word.</li><li>Press "Send a test", then approve a slip. Staff need an email address on their record.</li></ol></details></div>
   <div class="card"><div class="cardhead"><h3>Your own deduction categories</h3>${add('dedCats','Add category')}</div><p class="muted small" style="margin:0 0 12px">Extra kinds of cut, for example "Grace-time fine" or "Early-leave fine". Choose a category as the result of a timing rule in a shift, or pick it as an Override on a day in the Attendance tab. Each category prints as its own deduction row on the slip.</p><div class="stack" style="gap:10px">${(R.dedCats||[]).map((x,i)=>`<div class="inl"><label class="lbl"><span>Category name (printed on slip)</span><input type="text" data-r="dedCats.${i}.label" value="${esc(x.label||'')}"></label><label class="lbl" style="max-width:230px"><span>Each time it happens</span><select data-r="dedCats.${i}.type">${opts([['amount','Cut a fixed amount'],['days','Cut days of salary']],x.type)}</select></label><label class="lbl" style="max-width:130px"><span>${x.type==='days'?'Days':'Amount'}</span><input type="number" step="any" inputmode="decimal" data-r="dedCats.${i}.value" value="${esc(x.value??0)}"></label>${del('dedCats',i)}</div>`).join('')||'<span class="muted small">None yet.</span>'}</div></div>
+  <div class="card"><h3>Custom slip categories (commission based staff)</h3><p class="muted small" style="margin:0 0 12px">These ready-made lines appear on the Salary slip tab for staff whose Salary slip type is Custom. Rename, add or delete any of them. Deleting a category removes its line from the entry form and from slips that are not yet approved.</p><div class="grid2">${[['csSal','Salary details'],['csPar','Salary particulars'],['csAdd','Additions'],['csDed','Deductions']].map(([k,l])=>`<div class="stack" style="gap:8px"><div class="cardhead" style="margin:0"><b class="small">${l}</b>${add('customSlip.'+k,'Add')}</div>${((R.customSlip||{})[k]||[]).map((x,i)=>`<div class="inl"><label class="lbl"><span>Name</span><input type="text" data-r="customSlip.${k}.${i}.label" value="${esc(x.label||'')}"></label><button class="btn sm bad" data-act="delItem" data-v="customSlip.${k}:${i}">Delete</button></div>`).join('')}</div>`).join('')}</div><div class="grid2" style="margin-top:12px"><label class="lbl"><span>Salary payable formula (blank = salary * percent / 100)</span><input type="text" data-r="customSlip.payFormula" value="${esc((R.customSlip||{}).payFormula||'')}" placeholder="salary * percent / 100"></label><label class="lbl"><span>Net salary formula (blank = payable + additions - deductions)</span><input type="text" data-r="customSlip.netFormula" value="${esc((R.customSlip||{}).netFormula||'')}" placeholder="payable + additions - deductions"></label></div><p class="muted small" style="margin:8px 0 0">Names you can use: salary (total of salary details), percent, payable (in the net formula), additions, deductions, and every line by name with spaces as underscores, such as basic_salary, admission_commission or active_calls. If the same name is used in two lists, put sal_, add_, ded_ or par_ in front (add_others, ded_others). Use + - * / ( ), min, max, round, floor, ceil, abs and %. You can also set a formula for one person on their Staff record.</p></div>
   <div class="card"><div class="cardhead"><h3>Work modes (office, work from home ...)</h3>${add('workModes','Add work mode')}</div>
    <div class="grid2" style="margin-bottom:12px">${t('Deduction line name on the slip (use {pct} for the percent deducted)','wfhDedLabel')}${t('Words in Attendance that mean leave (separate with commas)','leaveWords')}</div><p class="muted small" style="margin:0 0 12px">Work from home staff: a leave day (Absent in Attendance, a leave word in the sheet, or a blank working day) takes off only the work-from-home percent of that day's salary.</p><p class="muted small" style="margin:0 0 12px">Each mode has a name and the percent of the day's salary that is paid. Work from office is 100%. Choose a mode on a staff member's record to apply it to every working day, give it for a range of dates (Staff record), set it for one day in Attendance, or let the Google Sheet do it: any cell that says one of the words below (for example WFH, work from home, Work From Howe) counts as that mode instead of a missing punch. The day counts as worked and is paid at the percent.</p>
    <div class="stack" style="gap:10px">${(R.workModes||[]).map((x,i)=>`<div class="ruleblock"><div class="inl"><label class="lbl"><span>Mode name</span><input type="text" data-r="workModes.${i}.name" value="${esc(x.name||'')}"></label><label class="lbl" style="max-width:150px"><span>Paid percent</span><input type="number" step="any" inputmode="decimal" data-r="workModes.${i}.percent" value="${esc(x.percent??'')}"></label><button class="btn sm bad" data-act="delItem" data-v="workModes:${i}">Delete</button></div><label class="lbl"><span>Words in the sheet that mean this mode (separate with commas)</span><input type="text" data-r="workModes.${i}.aliases" value="${esc(x.aliases||'')}" placeholder="wfh, work from home"></label></div>`).join('')||'<p class="muted small" style="margin:0">No modes. Everyone is paid in full.</p>'}</div></div>
@@ -2147,6 +2220,7 @@ const TPL={
   signs:()=>({id:'sg'+uid(),kind:'blank',label:'Signature',name:'',title:'',show:true}),
   footerLines:()=>({id:'f'+uid(),text:'',bold:false}),
   perms:()=>({id:'pm'+uid(),kind:'out',from:'',to:'',outFrom:'',inUntil:'',note:''}),
+  csSal:()=>({id:'cs'+uid(),label:'New item'}),csPar:()=>({id:'cs'+uid(),label:'New item'}),csAdd:()=>({id:'cs'+uid(),label:'New item'}),csDed:()=>({id:'cs'+uid(),label:'New item'}),
   workModes:()=>({id:'wm'+uid(),name:'New work mode',percent:80,aliases:''}),
   sheets:()=>({id:'gs'+uid(),name:'New sheet',url:'',countryId:'',note:'',tab:'FINAL-SHEET',headerRow:3}),
   dataRules:()=>({id:'dr'+uid(),name:'New data rule',type:'ignoreId',value:'',value2:'',on:true}),
@@ -2219,6 +2293,8 @@ document.addEventListener('click',ev=>{
     case 'pdf':downloadPdf();break;
     case 'html':downloadHtml();break;
     case 'csv':downloadCsv();break;
+    case 'addCu':{const e=ensureEntry(U.staffId,U.ym);const cu=e.custom=e.custom||{};(cu[v]=cu[v]||[]).push(v==='tiles'?{label:'',amount:''}:v==='parts'?{label:'',value:''}:v==='adds'?{label:'',month:'',amount:''}:{label:'',detail:'',amount:''});Persist.put('months',U.staffId);render();break}
+    case 'delCu':{const [k,i]=v.split(':');const e=ensureEntry(U.staffId,U.ym);e.custom[k].splice(+i,1);Persist.put('months',U.staffId);render();break}
     case 'addExtra':{const e=ensureEntry(U.staffId,U.ym);(e.extra=e.extra||[]).push({kind:'ded',label:'',amount:''});Persist.put('months',U.staffId);render();break}
     case 'delExtra':{const e=ensureEntry(U.staffId,U.ym);e.extra.splice(+v,1);Persist.put('months',U.staffId);render();break}
     case 'refreshSnap':{const s=S.staff[U.staffId],id=slipId(U.staffId,U.ym),old=S.slips[id];if(!s||!old)break;const n=makeSnap(s,U.ym,calc(s,U.ym),getEntry(s.id,U.ym));n.paidAt=old.paidAt;S.slips[id]=n;Persist.put('slips',id);toast('Paid slip updated with the current lines and rules.');render();break}
@@ -2313,7 +2389,7 @@ document.addEventListener('change',ev=>{
   if(t.dataset.d!==undefined){
     const k=t.dataset.d;
     if(t.type==='checkbox')U.draft[k]=t.checked;else U.draft[k]=t.value;
-    if(['basic','allowances','accommodation','incremented','countryId'].includes(k))renderModal();
+    if(['basic','allowances','accommodation','incremented','countryId','payType'].includes(k))renderModal();
     return}
   if(t.dataset.file){
     const f=t.files&&t.files[0];if(!f)return;
