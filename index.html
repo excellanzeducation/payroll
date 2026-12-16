@@ -1084,11 +1084,11 @@ function customCalc(s,ym,c){
     .concat((e.deds||[]).filter(has).map(x=>({label:String(x.label||'').trim(),detail:x.detail||'',amount:round2(num(x.amount))})));
   const parts=(cs.csPar||[]).map(k=>({label:k.label,value:String((cat.par||{})[k.id]??'')})).filter(x=>x.value.trim())
     .concat((e.parts||[]).filter(x=>String(x.label||'').trim()||String(x.value||'').trim()).map(x=>({label:String(x.label||'').trim(),value:String(x.value||'')})));
-  const total=round2(tiles.reduce((q,x)=>q+x.amount,0)),addTotal=round2(adds.reduce((q,x)=>q+x.amount,0)),dedTotal=round2(deds.reduce((q,x)=>q+x.amount,0));
+  const sumTiles=round2(tiles.reduce((q,x)=>q+x.amount,0)),totOv=e.total!==undefined&&e.total!==''&&isFinite(+e.total),total=totOv?round2(num(e.total)):sumTiles,addTotal=round2(adds.reduce((q,x)=>q+x.amount,0)),dedTotal=round2(deds.reduce((q,x)=>q+x.amount,0));
   /* the percent applies to the salary details only, never to additions or deductions */
   const pr=v=>v===undefined||v===''||v===null||!isFinite(+v)?100:Math.max(0,num(v));
   const dm=modeById(R,s.workMode);const own=s.workPct!==undefined&&s.workPct!==''&&s.workPct!==null&&isFinite(+s.workPct);
-  const pct=own?pr(s.workPct):(dm?pr(dm.percent):(s.customPct!==undefined&&s.customPct!==''?pr(s.customPct):100)),pct2=pr(e.pct2);
+  const ovPct=e.wfhPct!==undefined&&e.wfhPct!==''&&isFinite(+e.wfhPct);const pct=ovPct?pr(e.wfhPct):own?pr(s.workPct):(dm?pr(dm.percent):(s.customPct!==undefined&&s.customPct!==''?pr(s.customPct):100)),pct2=pr(e.pct2);
   const wfh=round2(total*pct/100);
   const slug=t=>String(t||'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'');
   const V={salary:total,percent:pct,wfh_salary:wfh,slip_percent:pct2,additions:addTotal,deductions:dedTotal};
@@ -1103,7 +1103,7 @@ function customCalc(s,ym,c){
   const gross=round2(pay+addTotal);
   const netF=fml(s.customNetFormula,cs.netFormula,V);
   c.customErr=err;
-  c.custom=true;c.customTiles=tiles;c.customPct=pct;c.customPct2=pct2;c.customWfh=wfh;c.customPay=pay;c.parts=parts;c.total=total;c.adds=adds;c.deds=deds;c.addTotal=addTotal;c.dedTotal=dedTotal;c.gross=gross;c.net=roundNetAmt(R,netF!=null?netF:gross-dedTotal);c.customVars=Object.keys(V);
+  c.custom=true;c.customSum=sumTiles;c.customTiles=tiles;c.customPct=pct;c.customPct2=pct2;c.customWfh=wfh;c.customPay=pay;c.parts=parts;c.total=total;c.adds=adds;c.deds=deds;c.addTotal=addTotal;c.dedTotal=dedTotal;c.gross=gross;c.net=roundNetAmt(R,netF!=null?netF:gross-dedTotal);c.customVars=Object.keys(V);
   const cn=c.counts||(c.counts={});Object.keys(cn).forEach(k=>{if(typeof cn[k]==='number')cn[k]=0});delete cn.workPct;
   return c;
 }
@@ -1482,7 +1482,8 @@ function viewCustom(s,c,sn,e,lock,dis){
    <div class="card"><h3>This month's slip (${esc(c.cur)})</h3><div class="stack" style="gap:12px">
      <label class="lbl"><span>Payment status (Approved stores the slip)</span><select data-e="status">${opts([['Pending','Pending'],['Paid','Approved'],['Hold','Hold']],lock?'Paid':(e.status==='Paid'?'Pending':(e.status||'Pending')))}</select></label>
      <div class="sep" style="margin:0"></div><b class="small">Salary details</b><div class="grid2">${catRows(cs.csSal,'sal','sal')}</div>${rowsOf('tiles',[{l:'Name',k:'label'},{l:'Amount',k:'amount',t:'number',w:130}])}${add('tiles','Add another salary detail')}
-     <div class="grid2"><label class="lbl"><span>WFH percent of the total salary (the Paid % of salary on the Staff record)</span><input type="text" disabled value="${esc(c.customPct)}%"></label><label class="lbl"><span>Percent for this month's slip, of the WFH salary (blank = 100%)</span><input type="number" step="any" inputmode="decimal" ${dis} data-e="custom.pct2" value="${esc(cu.pct2!==undefined?cu.pct2:'')}"></label></div>
+     <div class="grid2"><label class="lbl"><span>Total salary (blank = total of the salary details above: ${money(c.customSum)})</span><input type="number" step="0.01" inputmode="decimal" ${dis} data-e="custom.total" value="${esc(cu.total!==undefined?cu.total:'')}"></label><label class="lbl"><span>WFH percent of the total salary (blank = Paid % on the Staff record${(()=>{const o=s.workPct!==undefined&&s.workPct!==''?s.workPct:((modeById(R,s.workMode)||{}).percent);return o!==undefined&&o!==''?': '+esc(o)+'%':': 100%'})()})</span><input type="number" step="any" inputmode="decimal" ${dis} data-e="custom.wfhPct" value="${esc(cu.wfhPct!==undefined?cu.wfhPct:'')}"></label></div>
+     <div class="grid2"><label class="lbl"><span>Percent for this month's slip, of the WFH salary (blank = 100%)</span><input type="number" step="any" inputmode="decimal" ${dis} data-e="custom.pct2" value="${esc(cu.pct2!==undefined?cu.pct2:'')}"></label></div>
      <div class="muted small">Total salary ${esc(c.cur)} ${money(c.total)}${c.customPct<100?`, WFH salary (${esc(c.customPct)}%) ${money(c.customWfh)}`:''}, payable${c.customPct2<100?` (${esc(c.customPct2)}% of that)`:''} ${esc(c.cur)} ${money(c.customPay)}. The percents apply to the salary details only. Additions and deductions are not reduced.</div>
      <div class="sep" style="margin:0"></div><b class="small">Salary particulars</b><div class="grid2">${catRows(cs.csPar,'par','par')}</div>${rowsOf('parts',[{l:'Label',k:'label'},{l:'Value',k:'value'}])}${add('parts','Add another particular')}
      <div class="sep" style="margin:0"></div><b class="small">Additions</b>${catRows(cs.csAdd,'add','add')}${rowsOf('adds',[{l:'Name',k:'label'},{l:'Month',k:'month',w:110},{l:'Amount',k:'amount',t:'number',w:130}])}${add('adds','Add another addition')}
