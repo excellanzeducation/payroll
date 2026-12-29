@@ -711,7 +711,7 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
   const prejoinAmt=Math.min(c.prejoin,rules.payDays)*daily;
   const daysWorked=Math.max(0,round2(baseDays-c.absentLost-c.half*rules.halfDayFraction-Math.min(c.prejoin,rules.payDays)-c.vacation-Math.min(c.left,rules.payDays)-(c.wfhLost||0)));
   /* whole days actually worked, so worked + half days + leave + paid leave + vacation + WFH + not-in-service = pay days */
-  const fullDays=Math.max(0,round2(baseDays-c.absent-c.half-c.paidleave-c.vacation-c.wfh-Math.min(c.prejoin,rules.payDays)-Math.min(c.left,rules.payDays)));
+  const fullDays=Math.max(0,round2(baseDays-c.absentLost-c.half-c.paidleave-c.vacation-c.wfh-Math.min(c.prejoin,rules.payDays)-Math.min(c.left,rules.payDays)));
   const total=opts.range?round2(daily*baseDays):total0;
   const earlyHours=c.earlyMin/60;
   const mainShift=shiftsFor(rules,staff,ymd(end))[0]||rules.shifts[0]||{start:'09:00',end:'18:00'};
@@ -723,15 +723,15 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
   SL.add.forEach(l=>{const e=(entry.add||{})[l.id]||{};adds.push({id:l.id,label:l.label,month:e.month||'',amount:round2(num(e.amount)),std:true})});
   (staff.extras||[]).filter(x=>x.kind==='addition').forEach(x=>adds.push({id:x.id,label:x.label||'Addition',month:'',amount:round2(num(x.amount)),fixed:true}));
   (entry.extra||[]).filter(x=>x.kind==='add').forEach(x=>adds.push({label:x.label||'Addition',month:x.month||'',amount:round2(num(x.amount))}));
-  deds.push({label:LB.dedLeave||'Number of days leave taken',detail:c.absent?c.absent+(c.absent===1?' day':' days')+(c.single?' ('+c.single+' single punch)':''):'0',amount:round2(c.absentAmt)});
+  deds.push({label:LB.dedLeave||'Number of days leave taken',detail:c.absent?String(round2(c.absentLost)):'0',amount:round2(c.absentAmt)});
   if(c.half)deds.push({label:LB.dedHalf||'Half-day cut',detail:String(c.half),amount:round2(c.halfAmt)});
-  deds.push({label:LB.dedLate||'Late cut',detail:c.late?c.late+(c.late===1?' time':' times'):'0',amount:round2(c.lateAmt)});
-  if(c.earlyMin)deds.push({label:LB.dedEarly||'Early leaving',detail:(Math.round(earlyHours*100)/100)+' h',amount:round2(c.earlyAmt)});
-  if(c.prejoin)deds.push({label:LB.dedPrejoin||'Days before joining',detail:c.prejoin+' days',amount:round2(prejoinAmt)});
-  if(c.left)deds.push({label:LB.dedLeft||'Days after last working day',detail:c.left+(c.left===1?' day':' days'),amount:round2(Math.min(c.left,rules.payDays)*daily)});
-  if(c.wfh||c.wfhAmt){const ps=Object.keys(c.wfhPcts||{}).map(Number);const dp=ps.length===1?String(round2(100-ps[0])):'mixed';const wl=String(rules.wfhDedLabel||'Work from home ({pct}% of the deduction)').replace(/\{pct\}/g,dp);deds.push({label:wl,detail:c.wfh+(c.wfh===1?' day':' days'),amount:round2(c.wfhAmt)})}
+  deds.push({label:LB.dedLate||'Late cut',detail:c.late?String(c.late):'0',amount:round2(c.lateAmt)});
+  if(c.earlyMin)deds.push({label:LB.dedEarly||'Early leaving',detail:String(Math.round(earlyHours*100)/100),amount:round2(c.earlyAmt)});
+  if(c.prejoin)deds.push({label:LB.dedPrejoin||'Days before joining',detail:String(c.prejoin),amount:round2(prejoinAmt)});
+  if(c.left)deds.push({label:LB.dedLeft||'Days after last working day',detail:String(c.left),amount:round2(Math.min(c.left,rules.payDays)*daily)});
+  if(c.wfh||c.wfhAmt){const ps=Object.keys(c.wfhPcts||{}).map(Number);const dp=ps.length===1?String(round2(100-ps[0])):'mixed';const wl=String(rules.wfhDedLabel||'Work from home ({pct}% of the deduction)').replace(/\{pct\}/g,dp);deds.push({label:wl,detail:String(c.wfh),amount:round2(c.wfhAmt)})}
   Object.keys(c.cats).forEach(k=>{const o=c.cats[k];deds.push({label:o.label,detail:String(o.n),amount:round2(o.amt)})});
-  if(c.vacation)deds.push({label:LB.dedVacation||'Vacation days (paid on leave salary slip)',detail:c.vacation+(c.vacation===1?' day':' days'),amount:round2(c.vacation*daily)});
+  if(c.vacation)deds.push({label:LB.dedVacation||'Vacation days (paid on leave salary slip)',detail:String(c.vacation),amount:round2(c.vacation*daily)});
   SL.ded.forEach(l=>deds.push({id:l.id,label:l.label,detail:'',amount:round2(num((entry.ded||{})[l.id])),std:true}));
   (entry.extra||[]).filter(x=>x.kind==='ded').forEach(x=>deds.push({label:x.label||'Deduction',detail:'',amount:round2(num(x.amount))}));
 
@@ -902,6 +902,27 @@ function parseRows(rows,rules){
 }
 const normName=s=>String(s||'').toLowerCase().replace(/[.\-_,]/g,' ').replace(/\s+/g,' ').trim();
 const normId=s=>String(s||'').trim().replace(/^0+(?=\d)/,'');
+/* every staff member a punch row belongs to. Machine IDs are not unique (every branch numbers its own staff 1, 2, 3 ...), so the name in the row comes first; the ID alone is used only when the name does not settle it, and then every person with that ID gets the row */
+const cmpName=s=>normName(s).replace(/ /g,'');
+function matchStaffAll(rec,staffList){
+  const idc=(rec.id!==null&&rec.id!==undefined&&rec.id!=='')?staffList.filter(s=>s.punchId&&normId(s.punchId)===normId(rec.id)):[];
+  if(rec.name){
+    const cn=cmpName(rec.name);
+    if(cn){
+      const eq=staffList.filter(s=>cmpName(s.name)===cn);
+      const both=eq.filter(s=>idc.includes(s));
+      if(both.length)return both;
+      if(eq.length)return eq;
+      if(idc.length>1){
+        const tk=normName(rec.name).split(' ').filter(w=>w.length>2);
+        const sc=idc.map(s=>{const st=normName(s.name).split(' ');return tk.filter(w=>st.includes(w)).length});
+        const mx=Math.max(...sc);if(mx>0)return idc.filter((s,k)=>sc[k]===mx);
+      }
+    }
+  }
+  if(idc.length)return idc;
+  const one=matchStaff(rec,staffList);return one?[one]:[];
+}
 function matchStaff(rec,staffList){
   if(rec.id!==null&&rec.id!==''){
     const a=staffList.find(s=>s.punchId&&normId(s.punchId)===normId(rec.id));
@@ -1233,7 +1254,7 @@ function empVal(m,f){
 }
 function slipParts(m,D){
   const c=m.c,cn=c.counts||{};
-  const val={total_days:c.payDays,days_worked:'<b>'+(c.fullDays!=null?c.fullDays:c.daysWorked)+'</b>',late:cn.late,half:cn.half,leave:cn.absent,paidleave:cn.paidleave,vacation:cn.vacation,wfh:cn.wfh};
+  const val={total_days:c.payDays,days_worked:'<b>'+(c.fullDays!=null?c.fullDays:c.daysWorked)+'</b>',late:cn.late,half:cn.half,leave:round2(cn.absentLost!=null?cn.absentLost:cn.absent),paidleave:cn.paidleave,vacation:cn.vacation,wfh:cn.wfh};
   const rows=D.particularRows.filter(r=>r.show!==false).filter(r=>!(r.key==='paidleave'||r.key==='vacation'||r.key==='wfh')||num(val[r.key])>0).map(r=>({label:r.label,value:r.key==='custom'?esc(r.value||''):String(val[r.key]==null?'':val[r.key])}));
   (c.parts||[]).forEach(p=>rows.push({label:esc(p.label),value:esc(p.value)||'-',raw:true}));
   return rows.map(r=>({label:r.raw?r.label:esc(r.label),value:r.value}));
@@ -1440,8 +1461,11 @@ function viewSlip(){
   const lock=!!sn,dis=lock?'disabled':'';
   if(s.payType==='custom')return viewCustom(s,c,sn,e,lock,dis);
   const SL=slipLines(R,s);
-  const addIn=SL.add.map(l=>{const x=(e.add||{})[l.id]||{};return `<div class="inl"><label class="lbl"><span>${esc(l.label)}</span><input type="number" step="0.01" inputmode="decimal" ${dis} data-e="add.${esc(l.id)}.amount" value="${esc(x.amount??'')}"></label><label class="lbl" style="max-width:110px"><span>Month</span><input type="text" ${dis} data-e="add.${esc(l.id)}.month" value="${esc(x.month||'')}" placeholder="e.g. Oct"></label></div>`}).join('');
-  const dedIn=SL.ded.map(l=>`<label class="lbl"><span>${esc(l.label)}</span><input type="number" step="0.01" inputmode="decimal" ${dis} data-e="ded.${esc(l.id)}" value="${esc((e.ded||{})[l.id]??'')}"></label>`).join('');
+  const where=SL.dept?SL.dept.name:'all departments';
+  const delBtn=(k,id)=>{const g=(k==='add'?R.addLines:R.dedLines||[]).some(x=>x.id===id);const arm=U.armDel===k+':'+id;return lock?'':`<button class="btn sm bad" style="align-self:flex-end" data-act="delLine" data-v="${k}:${esc(id)}" title="Remove this column from the rules${g?' (it belongs to all departments)':''}">${arm?'Confirm: remove for every department':'Remove'}</button>`};
+  const newLine=k=>lock?'':`<div class="inl" style="margin-top:6px"><label class="lbl"><span>New ${k==='add'?'addition':'deduction'} column (added to the rules for ${esc(where)})</span><input type="text" id="nl-${k}" placeholder="Column name"></label><button class="btn sm" style="align-self:flex-end" data-act="addLine" data-v="${k}">Add column</button></div>`;
+  const addIn=SL.add.map(l=>{const x=(e.add||{})[l.id]||{};return `<div class="inl"><label class="lbl"><span>${esc(l.label)}</span><input type="number" step="0.01" inputmode="decimal" ${dis} data-e="add.${esc(l.id)}.amount" value="${esc(x.amount??'')}"></label><label class="lbl" style="max-width:110px"><span>Month</span><input type="text" ${dis} data-e="add.${esc(l.id)}.month" value="${esc(x.month||'')}" placeholder="e.g. Oct"></label>${delBtn('add',l.id)}</div>`}).join('');
+  const dedIn=SL.ded.map(l=>`<div class="inl"><label class="lbl"><span>${esc(l.label)}</span><input type="number" step="0.01" inputmode="decimal" ${dis} data-e="ded.${esc(l.id)}" value="${esc((e.ded||{})[l.id]??'')}"></label>${delBtn('ded',l.id)}</div>`).join('');
   const extra=(e.extra||[]).map((x,i)=>`<div class="inl"><label class="lbl" style="max-width:110px"><span>Type</span><select ${dis} data-e="extra.${i}.kind">${opts([['add','Addition'],['ded','Deduction']],x.kind)}</select></label><label class="lbl"><span>Label</span><input type="text" ${dis} data-e="extra.${i}.label" value="${esc(x.label||'')}"></label><label class="lbl" style="max-width:110px"><span>Amount</span><input type="number" step="0.01" inputmode="decimal" ${dis} data-e="extra.${i}.amount" value="${esc(x.amount??'')}"></label><button class="btn sm bad" ${dis} data-act="delExtra" data-v="${i}" aria-label="Remove line">Remove</button></div>`).join('');
   const wd=c.days?c.days.filter(d=>!['off','holiday','prejoin'].includes(d.status)).length:0;
   const warn=(!lock&&wd>0&&c.counts.absent/wd>0.8)?'<div class="note warn">Almost every working day is absent. Import the punch file for this period (Import punches tab) before issuing the slip.</div>':'';
@@ -1452,8 +1476,8 @@ function viewSlip(){
    <div class="card"><h3>This month's entries (${esc(c.cur)})</h3><div class="stack" style="gap:12px">
      <label class="lbl"><span>Payment status (Approved stores the slip)</span><select data-e="status">${opts([['Pending','Pending'],['Paid','Approved'],['Hold','Hold']],lock?'Paid':(e.status==='Paid'?'Pending':(e.status||'Pending')))}</select></label>
      ${SL.parts.some(p=>p.kind==='entry')?`<div class="sep" style="margin:0"></div><b class="small">Salary particulars${SL.dept?' ('+esc(SL.dept.name)+')':''}</b><div class="grid2">${SL.parts.filter(p=>p.kind==='entry').map(p=>`<label class="lbl"><span>${esc(p.label)}</span><input type="text" ${dis} data-e="part.${esc(p.id)}" value="${esc(((e.part||{})[p.id])||'')}"></label>`).join('')}</div>`:''}
-     <div class="sep" style="margin:0"></div><b class="small">Additions</b>${addIn}
-     <div class="sep" style="margin:0"></div><b class="small">Deductions</b><div class="grid2">${dedIn}</div>
+     <div class="sep" style="margin:0"></div><b class="small">Additions</b>${addIn}${newLine('add')}
+     <div class="sep" style="margin:0"></div><b class="small">Deductions</b><div class="grid2">${dedIn}</div>${newLine('ded')}
      <div class="sep" style="margin:0"></div><b class="small">Extra lines for this slip</b>${extra}<div><button class="btn sm" ${dis} data-act="addExtra">Add a line</button></div>
      <label class="lbl"><span>Remarks (printed on slip)</span><input type="text" ${dis} data-e="notes" value="${esc(e.notes||'')}"></label>
    </div></div>
@@ -1534,7 +1558,7 @@ function viewAttendance(){
   return `<div class="row" style="margin-bottom:14px">${staffSel()}${monthSel()}</div>
   ${paid?'<div class="note" style="margin-bottom:14px">This month is Approved and archived. Changes here will not alter the archived slip. Set the slip to Pending first if it must be recalculated.</div>':''}
   <div class="chips" style="margin-bottom:10px">${chips}</div>
-  <div class="card" style="margin-bottom:14px"><div class="small"><b>Slip count:</b> days worked <b>${c.fullDays}</b> + half days <b>${cn.half}</b> + leave <b>${cn.absent}</b>${other?' + paid leave / vacation / work from home / not in service <b>'+other+'</b>':''} = <b>${round2(c.fullDays+cn.half+cn.absent+other)}</b> of ${c.payDays} pay days. This period has ${c.cycleDays} calendar days; salary is always based on ${c.payDays}. Attendance deductions: <b>${esc(c.cur)} ${money(cn.lateAmt+cn.halfAmt+cn.absentAmt+cn.earlyAmt+(cn.wfhAmt||0))}</b>.</div>
+  <div class="card" style="margin-bottom:14px"><div class="small"><b>Slip count:</b> days worked <b>${c.fullDays}</b> + half days <b>${cn.half}</b> + leave <b>${round2(cn.absentLost!=null?cn.absentLost:cn.absent)}</b>${other?' + paid leave / vacation / work from home / not in service <b>'+other+'</b>':''} = <b>${round2(c.fullDays+cn.half+cn.absent+other)}</b> of ${c.payDays} pay days. This period has ${c.cycleDays} calendar days; salary is always based on ${c.payDays}. Attendance deductions: <b>${esc(c.cur)} ${money(cn.lateAmt+cn.halfAmt+cn.absentAmt+cn.earlyAmt+(cn.wfhAmt||0))}</b>.</div>
    <div style="margin-top:6px">${dl('Late',dd.late)}${dl('Half days',dd.half)}${dl('Leave',dd.absent)}${dl('Paid leave',dd.paidleave)}${dl('Work from home',dd.wfh)}${dl('Vacation',dd.vacation)}</div></div>
   <div class="tw"><table class="t"><thead><tr><th>Date</th><th>Day</th><th>Check-in</th><th>Check-out</th><th>Result</th><th>Note</th><th class="r">Cut</th><th>Override</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="9" class="muted">No days with this result.</td></tr>'}</tbody></table></div>
   <p class="muted small" style="margin-top:10px">Check-in is the earliest punch of the day and check-out is the latest. ${esc(shifts)}. Edit a time to correct a missed punch, or use Override for approved leave, holidays and work from home. Seconds are ignored.</p>`;
@@ -1675,7 +1699,7 @@ function gsKey(name,ymdS){const [y,m,d]=ymdS.split('-').map(Number);return name+
 function gsParse(values,x,si){
   const h=gsHdr(x);const head=(values[0]||[]).map(v=>String(v||'').trim().toLowerCase());
   const ix=(names,def)=>{const k=head.findIndex(v=>names.includes(v));return k>=0?k:def};
-  const c={name:ix(['staff','name','employee'],1),date:ix(['date'],3),ci:ix(['check in','check-in','in'],4),bo:ix(['break out'],5),bi:ix(['break in'],6),co:ix(['check out','check-out','out'],7),notes:ix(['notes','note'],8),mid:ix(['machine id','id'],10)};
+  const c={name:ix(['staff','name','employee'],1),date:ix(['date'],3),ci:ix(['check in','check-in','in'],4),bo:ix(['break out'],5),bi:ix(['break in'],6),co:ix(['check out','check-out','out'],7),notes:ix(['notes','note'],8),mid:ix(['machine id','punch id','id'],10)};
   const out=[];let marks=0;
   for(let r=1;r<values.length;r++){
     const v=values[r]||[];const g=k=>v[k]==null?'':String(v[k]).trim();
@@ -1707,9 +1731,9 @@ async function gsSync(quiet){
     const recs=applyDataRules(all.map(o=>({id:/^\d+$/.test(o.mid)?o.mid:'',name:o.name,date:o.date,times:o.times,_o:o})),R);
     const kept=new Set(recs.map(r=>r._o));
     all.forEach(o=>{
-      const s=matchStaff({id:/^\d+$/.test(o.mid)?o.mid:'',name:o.name},list);o.sid=s?s.id:null;
-      if(!s){unmatched[o.name]=1;return}
-      const b=byStaff[s.id]||(byStaff[s.id]={});b[o.date]=o.mode?'@'+o.mode:(kept.has(o)?o.times.slice().sort().join(','):'');
+      const ms=matchStaffAll({id:/^\d+$/.test(o.mid)?o.mid:'',name:o.name},list);o.sid=ms.length?ms[0].id:null;
+      if(!ms.length){unmatched[o.name]=1;return}
+      ms.forEach(s=>{const b=byStaff[s.id]||(byStaff[s.id]={});b[o.date]=o.mode?'@'+o.mode:(kept.has(o)?o.times.slice().sort().join(','):'')});
     });
     /* the sheet is the master copy: rebuild the sheet punches of every person from what was just read */
     Object.keys(S.punches).forEach(sid=>{if(!byStaff[sid]&&S.punches[sid].sheetDays&&Object.keys(S.punches[sid].sheetDays).length){S.punches[sid].sheetDays={};Persist.put('punches',sid)}});
@@ -2104,8 +2128,8 @@ function buildImport(rows){
   let dmin='9999',dmax='0000';
   recs.forEach(r=>{
     if(r.date<dmin)dmin=r.date;if(r.date>dmax)dmax=r.date;
-    const s=matchStaff(r,list);
-    if(s){const o=byStaff[s.id]||(byStaff[s.id]={s,days:{}});(o.days[r.date]=o.days[r.date]||[]).push(...r.times)}
+    const ms=matchStaffAll(r,list);
+    if(ms.length){ms.forEach(s=>{const o=byStaff[s.id]||(byStaff[s.id]={s,days:{}});(o.days[r.date]=o.days[r.date]||[]).push(...r.times)})}
     else{const key=(r.id||'')+'|'+(r.name||'');const o=unm[key]||(unm[key]={id:r.id,name:r.name,label:(r.name||'')+(r.id?' (ID '+r.id+')':''),count:0});o.count+=r.times.length}
   });
   const matched=Object.values(byStaff).map(o=>({id:o.s.id,name:o.s.name,days:Object.keys(o.days).length,punches:Object.values(o.days).reduce((a,t)=>a+t.length,0)}));
@@ -2344,6 +2368,16 @@ document.addEventListener('click',ev=>{
     case 'testHook':{U.hookMsg='Sending a test...';render();hookPost({test:true}).then(r=>{U.hookMsg='Script answered: '+JSON.stringify(r);render()}).catch(()=>{U.hookMsg='Could not reach the script. Check the web address. This only works from the website version, not inside claude.ai.';render()});break}
     case 'clearSheetData':{Object.keys(S.punches).forEach(id=>{if(S.punches[id].sheetDays){delete S.punches[id].sheetDays;Persist.put('punches',id)}});toast('Cleared the Google Sheet punches.');render();break}
     case 'addUnmatched':{const u=U.imp.unmatched[+v];const id=uid();S.staff[id]={id,name:u.name||('ID '+u.id),punchId:u.id||'',countryId:R.countries[0].id,active:true};Persist.put('staff',id);toast('Added. Open Staff to fill in salary details, then read the file again.');U.imp=null;render();break}
+    case 'addLine':{const s=S.staff[U.staffId];if(!s)break;const inp=document.getElementById('nl-'+v);const label=inp?inp.value.trim():'';if(!label){toast('Type a column name first.');break}
+      const d=deptOf(R,s),key=v==='add'?'addLines':'dedLines';const tgt=d?(d[key]=d[key]||[]):(R[key]=R[key]||[]);
+      if(slipLines(R,s)[v].some(x=>String(x.label).toLowerCase()===label.toLowerCase())){toast('That column already exists.');break}
+      tgt.push({id:(v==='add'?'a':'d')+uid(),label});Persist.put('rules');toast('Added "'+label+'" to the rules for '+(d?d.name:'all departments')+'.');render();break}
+    case 'delLine':{const s=S.staff[U.staffId];if(!s)break;const [k,id]=[v.slice(0,3),v.slice(4)];const key=k==='add'?'addLines':'dedLines';const d=deptOf(R,s);
+      const di=d?(d[key]||[]).findIndex(x=>x.id===id):-1;
+      if(di>=0){d[key].splice(di,1);U.armDel='';Persist.put('rules');render();break}
+      const gi=(R[key]||[]).findIndex(x=>x.id===id);
+      if(gi>=0){if(U.armDel!==v){U.armDel=v;toast('This column is shared by every department. Press the button again to remove it for all.');render();break}R[key].splice(gi,1);U.armDel='';Persist.put('rules');render()}
+      break}
     case 'addItem':getPath(R,v).push(TPL[v.split('.').pop()]());Persist.put('rules');render();break;
     case 'delItem':{
       const [k,i]=v.split(':');
