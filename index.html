@@ -385,6 +385,8 @@ function normalizeRules(r){
   if(!out.leaveFormula)out.leaveFormula='basic / pay_days * days';
   if(out.wfhPercent==null||out.wfhPercent==='')out.wfhPercent=60;
   if(out.leaveWords==null)out.leaveWords='leave, absent';
+  {const need='office, work from office, wfo, oofice, ofice, offce, work from ofice';const have=String(out.officeWords==null?'':out.officeWords).split(',').map(x=>x.trim()).filter(Boolean);const hl=have.map(x=>x.toLowerCase());out.officeWords=have.concat(need.split(',').map(x=>x.trim()).filter(x=>!hl.includes(x))).join(', ')}
+  if(out.holidayWords==null)out.holidayWords='public holiday, holiday, ph';
   out.wfhLeaveFull=false;
   {const d={csSal:['Basic Salary','Accommodation','Other Allowances'],csPar:['Total Number of Days','Total Number of Days Worked'],csAdd:['Admission Commission','Repayment Commission','Game','Others'],csDed:['Number of days Leave Taken','Active Calls','DWR','Others']};
   const cs=out.customSlip=(out.customSlip&&typeof out.customSlip==='object')?out.customSlip:{};
@@ -485,6 +487,9 @@ function modeFromText(rules,txt){
   if(/^w ?f ?h$/.test(t)||/^work from ho/.test(t)||/^work from hom/.test(t)||/^wfh /.test(t)){const w=modeById(rules,'wfh');if(w)return w}
   return null;
 }
+function wordIn(rules,key,txt){const t=normTxt(txt);if(!t)return false;return String(rules[key]||'').split(',').map(normTxt).filter(Boolean).includes(t)}
+/* what a plain word in the punch cells stands for: office, holiday (or null) */
+function dayWord(rules,txt){return wordIn(rules,'officeWords',txt)?'office':wordIn(rules,'holidayWords',txt)?'holiday':null}
 function isLeaveWord(rules,txt){const t=normTxt(txt);if(!t)return false;return String(rules.leaveWords||'').split(',').map(normTxt).filter(Boolean).includes(t)}
 /* ---------- one day ---------- */
 function evalDay(dateStr,times,manual,override,staff,rules,base,mark){
@@ -519,7 +524,7 @@ function evalDay(dateStr,times,manual,override,staff,rules,base,mark){
   /* leave day of a reduced-pay (work from home) staff member: the day loses the pay the person actually earns, i.e. the work-mode percent of the day, shown on the leave line; the rest of the day is already cut by the work-from-home line */
   const leaveDay=()=>{const sc=base.dayScale||1;const shf=shiftsFor(rules,staff,dateStr).find(sh=>(sh.days||[]).includes(dow));const paidL=Math.min(1,Math.max(0,num(shf&&shf.leavePaid)));const lostL=rules.absentDays*(1-paidL);r.lost=lostL;r.shift=shf?shf.name:'';r.status='absent';r.deduct=base.daily*lostL*staffPc/100;r.wfhExtra=base.daily*Math.max(0,1-staffPc/100)*sc;r.wfhPct=staffPc;r.note=staffModeName+' ('+staffPc+'% pay) \u00b7 leave'+(paidL?' \u00b7 Paid '+paidL+' day':'');return r};
   if(ov==='absent'&&staffPc!=null)return leaveDay();
-  if(ov==='holiday'||(!ov&&hol)){r.status='holiday';r.note=hol?hol.name:'';wfhOff();return r}
+  if(ov==='holiday'||(!ov&&hol)||(auto&&mark==='holiday')){r.status='holiday';r.note=hol?hol.name:(auto&&mark==='holiday'?'Public holiday (from Attendance)':'');wfhOff();return r}
   const myShifts=shiftsFor(rules,staff,dateStr);
   const shift=myShifts.find(sh=>(sh.days||[]).includes(dow));
   if(!ov&&!shift){r.status='off';wfhOff();return r}
@@ -530,6 +535,7 @@ function evalDay(dateStr,times,manual,override,staff,rules,base,mark){
   if(dmPct!=null&&!ov&&!fullLeave){if((leaveMark||(!t.length&&!mark)))return leaveDay();wfhDay(dmPct,dmName);r.deduct*=(base.dayScale||1);return r}
   let st;
   if(ov==='present')st='ontime';
+  else if(auto&&mark==='office'&&!r.in){st='ontime';r.officeMark=true;r.note='Office (from Attendance)'}
   else if(ov==='late')st='late';
   else if(ov==='half')st='half';
   else if(ov==='absent'||(leaveMark&&dmPct==null))st='absent';
@@ -892,6 +898,7 @@ function parseRows(rows,rules){
       const wm=modeFromText(rules,c);
       if(wm&&Number(wm.percent)<100){if(!times.includes('@'+wm.id))times.push('@'+wm.id);continue}
       if(isLeaveWord(rules,c)){if(!times.includes('@leave'))times.push('@leave');continue}
+      {const dw=dayWord(rules,c);if(dw){if(!times.includes('@'+dw))times.push('@'+dw);continue}}
       if(id===null&&/^[A-Za-z0-9_-]{1,12}$/.test(c)&&/\d/.test(c))id=c.replace(/^0+(?=\d)/,'');
       else if(name===null&&/[A-Za-z]{2,}/.test(c)&&!SKIPWORDS.test(c))name=c;
     }
@@ -1551,7 +1558,7 @@ function viewAttendance(){
     const ded=round2(r.deduct+r.earlyDeduct);
     const note=[r.note,!off&&r.shift?'Shift: '+r.shift+(R.earlyMode!=='window'?' \u00b7 early-leaving mode: '+R.earlyMode:''):'',r.early?'left '+r.early+' min early':'',r.in&&!r.out&&!r.note&&!off?'no check-out':''].filter(Boolean).join(' \u00b7 ');
     return `<tr class="${off?'rowoff':''} st-${esc(r.status)}"><td>${esc(fmtD(r.date).slice(0,-5))}</td><td>${WEEKDAYS[r.dow]}</td>
-    <td><input type="time" data-m="${r.date}:in" value="${esc(r.in||'')}" aria-label="Check-in ${r.date}"></td><td><input type="time" data-m="${r.date}:out" value="${esc(r.out||'')}" aria-label="Check-out ${r.date}"></td>
+    ${r.officeMark?'<td><b>OFFICE</b></td><td><b>OFFICE</b></td>':r.status==='wfh'||(r.status==='absent'&&r.wfhPct!=null)?(w=>`<td><b class="${w==='WFH'?'':'muted'}">${w}</b></td><td><b class="${w==='WFH'?'':'muted'}">${w}</b></td>`)(r.status==='wfh'?'WFH':'LEAVE'):`<td><input type="time" data-m="${r.date}:in" value="${esc(r.in||'')}" aria-label="Check-in ${r.date}"></td><td><input type="time" data-m="${r.date}:out" value="${esc(r.out||'')}" aria-label="Check-out ${r.date}"></td>`}
     <td>${r.status==='absent'&&r.wfhPct!=null?'<span class="pill p-absent">LEAVE</span>':r.status==='wfh'||(r.wfhOff&&(r.status==='off'||r.status==='holiday'))?pill(r.status)+(r.status==='wfh'?'':''):pill(r.status)}</td><td class="small muted">${esc(note)}</td><td class="r">${ded?money(ded):'-'}</td>
     <td><select data-o="${r.date}" aria-label="Override ${r.date}">${opts(overrideOpts(),r.override)}</select></td><td>${r.manual?`<button class="btn sm" data-act="resetDay" data-v="${r.date}" title="Go back to the machine punches">Reset times</button>`:''}</td></tr>`;
   }).join('');
@@ -1714,6 +1721,7 @@ function gsParse(values,x,si){
     if(!mode&&!times.some(Boolean))mode=modeFromText(S.rules,g(c.notes));
     if(mode&&num(mode.percent)>=100)mode=null;
     let lv=false;if(!mode&&!times.some(Boolean)){lv=[...cells,g(c.notes)].some(z=>z&&isLeaveWord(S.rules,z));if(lv)mode={id:'leave',percent:0}}
+    if(!mode&&!times.some(Boolean)){const dw=cells.map(z=>z?dayWord(S.rules,z):null).find(Boolean)||dayWord(S.rules,g(c.notes));if(dw)mode={id:dw,percent:100}}
     if(!mode&&cells.some((z,k)=>z&&!times[k]))marks++;
     out.push({sheet:si,row:h+r,key:String(v[0]||''),name:g(c.name),date,cells,times:times.filter(Boolean),notes:g(c.notes),mid:g(c.mid),mode:mode?mode.id:null});
   }
@@ -1936,7 +1944,7 @@ function viewRules(){
   <div class="card"><div class="cardhead"><h3>Your own deduction categories</h3>${add('dedCats','Add category')}</div><p class="muted small" style="margin:0 0 12px">Extra kinds of cut, for example "Grace-time fine" or "Early-leave fine". Choose a category as the result of a timing rule in a shift, or pick it as an Override on a day in the Attendance tab. Each category prints as its own deduction row on the slip.</p><div class="stack" style="gap:10px">${(R.dedCats||[]).map((x,i)=>`<div class="inl"><label class="lbl"><span>Category name (printed on slip)</span><input type="text" data-r="dedCats.${i}.label" value="${esc(x.label||'')}"></label><label class="lbl" style="max-width:230px"><span>Each time it happens</span><select data-r="dedCats.${i}.type">${opts([['amount','Cut a fixed amount'],['days','Cut days of salary']],x.type)}</select></label><label class="lbl" style="max-width:130px"><span>${x.type==='days'?'Days':'Amount'}</span><input type="number" step="any" inputmode="decimal" data-r="dedCats.${i}.value" value="${esc(x.value??0)}"></label>${del('dedCats',i)}</div>`).join('')||'<span class="muted small">None yet.</span>'}</div></div>
   <div class="card"><h3>Custom slip categories (commission based staff)</h3><p class="muted small" style="margin:0 0 12px">These ready-made lines appear on the Salary slip tab for staff whose Salary slip type is Custom. Rename, add or delete any of them. A salary detail can take its amount from the Staff record (basic, accommodation, allowances); you can still type a different amount for one month. Deleting a category removes its line from the entry form and from slips that are not yet approved.</p><div class="grid2">${[['csSal','Salary details'],['csPar','Salary particulars'],['csAdd','Additions'],['csDed','Deductions']].map(([k,l])=>`<div class="stack" style="gap:8px"><div class="cardhead" style="margin:0"><b class="small">${l}</b>${add('customSlip.'+k,'Add')}</div>${((R.customSlip||{})[k]||[]).map((x,i)=>`<div class="inl"><label class="lbl"><span>Name</span><input type="text" data-r="customSlip.${k}.${i}.label" value="${esc(x.label||'')}"></label>${k==='csSal'?`<label class="lbl" style="max-width:190px"><span>Amount from Staff record</span><select data-r="customSlip.csSal.${i}.source">${opts([['','Typed in each month'],['basic','Basic salary'],['incremented','Incremented salary'],['allowances','Other allowances'],['accommodation','Accommodation']],x.source||'')}</select></label>`:''}<button class="btn sm bad" data-act="delItem" data-v="customSlip.${k}:${i}">Delete</button></div>`).join('')}</div>`).join('')}</div><div class="grid2" style="margin-top:12px"><label class="lbl"><span>Salary payable formula (blank = salary * percent / 100 * slip_percent / 100)</span><input type="text" data-r="customSlip.payFormula" value="${esc((R.customSlip||{}).payFormula||'')}" placeholder="wfh_salary * slip_percent / 100"></label><label class="lbl"><span>Net salary formula (blank = payable + additions - deductions)</span><input type="text" data-r="customSlip.netFormula" value="${esc((R.customSlip||{}).netFormula||'')}" placeholder="payable + additions - deductions"></label></div><p class="muted small" style="margin:8px 0 0">Names you can use: salary (total of salary details), percent (the Staff record percent), wfh_salary, slip_percent (this month's slip percent), payable (in the net formula), additions, deductions, and every line by name with spaces as underscores, such as basic_salary, admission_commission or active_calls. If the same name is used in two lists, put sal_, add_, ded_ or par_ in front (add_others, ded_others). Use + - * / ( ), min, max, round, floor, ceil, abs and %. You can also set a formula for one person on their Staff record.</p></div>
   <div class="card"><div class="cardhead"><h3>Work modes (office, work from home ...)</h3>${add('workModes','Add work mode')}</div>
-   <div class="grid2" style="margin-bottom:12px">${t('Deduction line name on the slip (use {pct} for the percent deducted)','wfhDedLabel')}${t('Words in Attendance that mean leave (separate with commas)','leaveWords')}</div><p class="muted small" style="margin:0 0 12px">Work from home staff: a leave day (Absent in Attendance, a leave word in the sheet, or a blank working day) takes off only the work-from-home percent of that day's salary.</p><p class="muted small" style="margin:0 0 12px">Each mode has a name and the percent of the day's salary that is paid. Work from office is 100%. Choose a mode on a staff member's record to apply it to every working day, give it for a range of dates (Staff record), set it for one day in Attendance, or let the Google Sheet do it: any cell that says one of the words below (for example WFH, work from home, Work From Howe) counts as that mode instead of a missing punch. The day counts as worked and is paid at the percent.</p>
+   <div class="grid2" style="margin-bottom:12px">${t('Deduction line name on the slip (use {pct} for the percent deducted)','wfhDedLabel')}${t('Words in Attendance that mean leave (separate with commas)','leaveWords')}</div><div class="grid2" style="margin-bottom:12px">${t('Words that mean a working day in the office (check in / check out)','officeWords')}${t('Words that mean a public holiday','holidayWords')}</div><p class="muted small" style="margin:0 0 12px">Work from home staff: a leave day (Absent in Attendance, a leave word in the sheet, or a blank working day) takes off only the work-from-home percent of that day's salary.</p><p class="muted small" style="margin:0 0 12px">Each mode has a name and the percent of the day's salary that is paid. Work from office is 100%. Choose a mode on a staff member's record to apply it to every working day, give it for a range of dates (Staff record), set it for one day in Attendance, or let the Google Sheet do it: any cell that says one of the words below (for example WFH, work from home, Work From Howe) counts as that mode instead of a missing punch. The day counts as worked and is paid at the percent.</p>
    <div class="stack" style="gap:10px">${(R.workModes||[]).map((x,i)=>`<div class="ruleblock"><div class="inl"><label class="lbl"><span>Mode name</span><input type="text" data-r="workModes.${i}.name" value="${esc(x.name||'')}"></label><label class="lbl" style="max-width:150px"><span>Paid percent</span><input type="number" step="any" inputmode="decimal" data-r="workModes.${i}.percent" value="${esc(x.percent??'')}"></label><button class="btn sm bad" data-act="delItem" data-v="workModes:${i}">Delete</button></div><label class="lbl"><span>Words in the sheet that mean this mode (separate with commas)</span><input type="text" data-r="workModes.${i}.aliases" value="${esc(x.aliases||'')}" placeholder="wfh, work from home"></label></div>`).join('')||'<p class="muted small" style="margin:0">No modes. Everyone is paid in full.</p>'}</div></div>
   <div class="card"><div class="cardhead"><h3>Departments and slip templates</h3>${add('departments','Add department')}</div><p class="muted small" style="margin:0 0 12px">Each department gets its own slip: extra salary particulars, additions and deductions that appear only for staff in that department. Choose a department on each Staff record.</p><div class="stack" style="gap:12px">${deptCards}</div></div>
   <div class="card"><h3>Lines on every slip (all departments)</h3><div class="grid2"><div class="stack" style="gap:8px"><div class="cardhead" style="margin:0"><b class="small">Additions</b>${add('addLines','Add')}</div>${lines(R.addLines,'addLines')}</div><div class="stack" style="gap:8px"><div class="cardhead" style="margin:0"><b class="small">Deductions</b>${add('dedLines','Add')}</div>${lines(R.dedLines,'dedLines')}</div></div></div>
@@ -2115,8 +2123,8 @@ function applyDataRules(recs,R){
     for(const x of rules){
       if(x.type==='ignoreId'){const ids=String(x.value||'').split(/[,\s]+/).filter(Boolean);if(ids.includes(String(r.id||'')))times=[]}
       else if(x.type==='ignoreName'){if(x.value&&String(r.name||'').toLowerCase().includes(String(x.value).toLowerCase()))times=[]}
-      else if(x.type==='ignoreBefore'&&tm(x.value)!=null)times=times.filter(t=>tm(t)>=tm(x.value));
-      else if(x.type==='ignoreAfter'&&tm(x.value)!=null)times=times.filter(t=>tm(t)<=tm(x.value));
+      else if(x.type==='ignoreBefore'&&tm(x.value)!=null)times=times.filter(t=>t[0]==='@'||tm(t)>=tm(x.value));
+      else if(x.type==='ignoreAfter'&&tm(x.value)!=null)times=times.filter(t=>t[0]==='@'||tm(t)<=tm(x.value));
       else if(x.type==='ignoreDates'){if((!x.value||r.date>=x.value)&&(!x.value2||r.date<=x.value2))times=[]}
     }
     return Object.assign({},r,{times});
