@@ -535,7 +535,7 @@ function evalDay(dateStr,times,manual,override,staff,rules,base,mark){
   if(dmPct!=null&&!ov&&!fullLeave){if((leaveMark||(!t.length&&!mark)))return leaveDay();wfhDay(dmPct,dmName);r.deduct*=(base.dayScale||1);return r}
   let st;
   if(ov==='present')st='ontime';
-  else if(auto&&mark==='office'&&!r.in){st='ontime';r.officeMark=true;r.note='Office (from Attendance)'}
+  else if(auto&&mark&&mark!=='leave'&&mark!=='holiday'&&!r.in&&(mark==='office'||(markMode&&num(markMode.percent)>=100))){st='ontime';r.officeMark=markMode&&markMode.id!=='office'?String(markMode.name).toUpperCase().replace(/^WORK FROM HOME$/,'WFH'):'OFFICE';r.note=(markMode?markMode.name:'Office')+' (from Attendance)'}
   else if(ov==='late')st='late';
   else if(ov==='half')st='half';
   else if(ov==='absent'||(leaveMark&&dmPct==null))st='absent';
@@ -896,7 +896,7 @@ function parseRows(rows,rules){
       if(tm.length)times.push(...tm);
       if(dt||tm.length)continue;
       const wm=modeFromText(rules,c);
-      if(wm&&Number(wm.percent)<100){if(!times.includes('@'+wm.id))times.push('@'+wm.id);continue}
+      if(wm){if(!times.includes('@'+wm.id))times.push('@'+wm.id);continue}
       if(isLeaveWord(rules,c)){if(!times.includes('@leave'))times.push('@leave');continue}
       {const dw=dayWord(rules,c);if(dw){if(!times.includes('@'+dw))times.push('@'+dw);continue}}
       if(id===null&&/^[A-Za-z0-9_-]{1,12}$/.test(c)&&/\d/.test(c))id=c.replace(/^0+(?=\d)/,'');
@@ -1558,7 +1558,7 @@ function viewAttendance(){
     const ded=round2(r.deduct+r.earlyDeduct);
     const note=[r.note,!off&&r.shift?'Shift: '+r.shift+(R.earlyMode!=='window'?' \u00b7 early-leaving mode: '+R.earlyMode:''):'',r.early?'left '+r.early+' min early':'',r.in&&!r.out&&!r.note&&!off?'no check-out':''].filter(Boolean).join(' \u00b7 ');
     return `<tr class="${off?'rowoff':''} st-${esc(r.status)}"><td>${esc(fmtD(r.date).slice(0,-5))}</td><td>${WEEKDAYS[r.dow]}</td>
-    ${r.officeMark?'<td><b>OFFICE</b></td><td><b>OFFICE</b></td>':r.status==='wfh'||(r.status==='absent'&&r.wfhPct!=null)?(w=>`<td><b class="${w==='WFH'?'':'muted'}">${w}</b></td><td><b class="${w==='WFH'?'':'muted'}">${w}</b></td>`)(r.status==='wfh'?'WFH':'LEAVE'):`<td><input type="time" data-m="${r.date}:in" value="${esc(r.in||'')}" aria-label="Check-in ${r.date}"></td><td><input type="time" data-m="${r.date}:out" value="${esc(r.out||'')}" aria-label="Check-out ${r.date}"></td>`}
+    ${r.officeMark?`<td><b>${esc(r.officeMark)}</b></td><td><b>${esc(r.officeMark)}</b></td>`:r.status==='wfh'||(r.status==='absent'&&r.wfhPct!=null)?(w=>`<td><b class="${w==='WFH'?'':'muted'}">${w}</b></td><td><b class="${w==='WFH'?'':'muted'}">${w}</b></td>`)(r.status==='wfh'?'WFH':'LEAVE'):`<td><input type="time" data-m="${r.date}:in" value="${esc(r.in||'')}" aria-label="Check-in ${r.date}"></td><td><input type="time" data-m="${r.date}:out" value="${esc(r.out||'')}" aria-label="Check-out ${r.date}"></td>`}
     <td>${r.status==='absent'&&r.wfhPct!=null?'<span class="pill p-absent">LEAVE</span>':r.status==='wfh'||(r.wfhOff&&(r.status==='off'||r.status==='holiday'))?pill(r.status)+(r.status==='wfh'?'':''):pill(r.status)}</td><td class="small muted">${esc(note)}</td><td class="r">${ded?money(ded):'-'}</td>
     <td><select data-o="${r.date}" aria-label="Override ${r.date}">${opts(overrideOpts(),r.override)}</select></td><td>${r.manual?`<button class="btn sm" data-act="resetDay" data-v="${r.date}" title="Go back to the machine punches">Reset times</button>`:''}</td></tr>`;
   }).join('');
@@ -1719,7 +1719,6 @@ function gsParse(values,x,si){
     const times=cells.map(gsTime);
     let mode=null;cells.forEach((z,k)=>{if(z&&!times[k]&&!mode)mode=modeFromText(S.rules,z)});
     if(!mode&&!times.some(Boolean))mode=modeFromText(S.rules,g(c.notes));
-    if(mode&&num(mode.percent)>=100)mode=null;
     let lv=false;if(!mode&&!times.some(Boolean)){lv=[...cells,g(c.notes)].some(z=>z&&isLeaveWord(S.rules,z));if(lv)mode={id:'leave',percent:0}}
     if(!mode&&!times.some(Boolean)){const dw=cells.map(z=>z?dayWord(S.rules,z):null).find(Boolean)||dayWord(S.rules,g(c.notes));if(dw)mode={id:dw,percent:100}}
     if(!mode&&cells.some((z,k)=>z&&!times[k]))marks++;
