@@ -944,8 +944,8 @@ const uid=()=>Math.random().toString(36).slice(2,9)+Date.now().toString(36).slic
 const clone=o=>JSON.parse(JSON.stringify(o));
 const LOGO=document.querySelector('.logo').getAttribute('src');
 $('#curlist').innerHTML=CURRENCIES.map(c=>`<option value="${c}">`).join('');
-const STATUS={ontime:'On time',late:'Late',half:'Half day',absent:'Absent',off:'Weekly off',holiday:'Holiday',prejoin:'Not joined',paidleave:'Paid leave',vacation:'On vacation',left:'Left company',wfh:'Work from home',cat:'Special cut'};
-const OVERRIDES=[['auto','Automatic'],['present','Present, on time'],['late','Late'],['half','Half day'],['absent','Absent'],['paidleave','Paid leave'],['permission','Early leave permitted'],['wfh','Work from home'],['holiday','Holiday']];
+const STATUS={ontime:'On time',late:'Late',half:'Half day',absent:'Absent',off:'Weekly off',holiday:'Holiday',prejoin:'Not joined',paidleave:'Paid leave',vacation:'On vacation',left:'Left company',wfh:'WFH',cat:'Special cut'};
+const OVERRIDES=[['auto','Automatic'],['present','Present, on time'],['late','Late'],['half','Half day'],['absent','Absent'],['paidleave','Paid leave'],['permission','Early leave permitted'],['wfh','WFH'],['holiday','Holiday']];
 const overrideOpts=()=>OVERRIDES.concat((S.rules.workModes||[]).filter(m=>m.id!=='wfh'&&num(m.percent)<100).map(m=>['mode:'+m.id,m.name+' ('+m.percent+'%)'])).concat((S.rules.dedCats||[]).map(x=>['cat:'+x.id,'Cut: '+x.label]));
 const WEEKDAYS=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 
@@ -1552,7 +1552,7 @@ function viewAttendance(){
     const note=[r.note,!off&&r.shift?'Shift: '+r.shift+(R.earlyMode!=='window'?' \u00b7 early-leaving mode: '+R.earlyMode:''):'',r.early?'left '+r.early+' min early':'',r.in&&!r.out&&!r.note&&!off?'no check-out':''].filter(Boolean).join(' \u00b7 ');
     return `<tr class="${off?'rowoff':''} st-${esc(r.status)}"><td>${esc(fmtD(r.date).slice(0,-5))}</td><td>${WEEKDAYS[r.dow]}</td>
     <td><input type="time" data-m="${r.date}:in" value="${esc(r.in||'')}" aria-label="Check-in ${r.date}"></td><td><input type="time" data-m="${r.date}:out" value="${esc(r.out||'')}" aria-label="Check-out ${r.date}"></td>
-    <td>${pill(r.status)}</td><td class="small muted">${esc(note)}</td><td class="r">${ded?money(ded):'-'}</td>
+    <td>${r.status==='absent'&&r.wfhPct!=null?'<span class="pill p-absent">LEAVE</span>':r.status==='wfh'||(r.wfhOff&&(r.status==='off'||r.status==='holiday'))?pill(r.status)+(r.status==='wfh'?'':''):pill(r.status)}</td><td class="small muted">${esc(note)}</td><td class="r">${ded?money(ded):'-'}</td>
     <td><select data-o="${r.date}" aria-label="Override ${r.date}">${opts(overrideOpts(),r.override)}</select></td><td>${r.manual?`<button class="btn sm" data-act="resetDay" data-v="${r.date}" title="Go back to the machine punches">Reset times</button>`:''}</td></tr>`;
   }).join('');
   const cn=c.counts,dd=cn.dates||{};
