@@ -724,7 +724,7 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
   (staff.extras||[]).filter(x=>x.kind==='addition').forEach(x=>adds.push({id:x.id,label:x.label||'Addition',month:'',amount:round2(num(x.amount)),fixed:true}));
   (entry.extra||[]).filter(x=>x.kind==='add').forEach(x=>adds.push({label:x.label||'Addition',month:x.month||'',amount:round2(num(x.amount))}));
   deds.push({label:LB.dedLeave||'Number of days leave taken',detail:c.absent?String(round2(c.absentLost)):'0',amount:round2(c.absentAmt)});
-  if(c.half)deds.push({label:LB.dedHalf||'Half-day cut',detail:String(round2(c.half*rules.halfDayFraction)),amount:round2(c.halfAmt)});
+  if(c.half)deds.push({label:LB.dedHalf||'Half-day cut',detail:String(c.half),amount:round2(c.halfAmt)});
   deds.push({label:LB.dedLate||'Late cut',detail:c.late?String(c.late):'0',amount:round2(c.lateAmt)});
   if(c.earlyMin)deds.push({label:LB.dedEarly||'Early leaving',detail:String(Math.round(earlyHours*100)/100),amount:round2(c.earlyAmt)});
   if(c.prejoin)deds.push({label:LB.dedPrejoin||'Days before joining',detail:String(c.prejoin),amount:round2(prejoinAmt)});
