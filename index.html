@@ -724,7 +724,7 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
   (staff.extras||[]).filter(x=>x.kind==='addition').forEach(x=>adds.push({id:x.id,label:x.label||'Addition',month:'',amount:round2(num(x.amount)),fixed:true}));
   (entry.extra||[]).filter(x=>x.kind==='add').forEach(x=>adds.push({label:x.label||'Addition',month:x.month||'',amount:round2(num(x.amount))}));
   deds.push({label:LB.dedLeave||'Number of days leave taken',detail:c.absent?String(round2(c.absentLost)):'0',amount:round2(c.absentAmt)});
-  if(c.half)deds.push({label:LB.dedHalf||'Half-day cut',detail:String(c.half),amount:round2(c.halfAmt)});
+  if(c.half)deds.push({label:LB.dedHalf||'Half-day cut',detail:String(round2(c.half*rules.halfDayFraction)),amount:round2(c.halfAmt)});
   deds.push({label:LB.dedLate||'Late cut',detail:c.late?String(c.late):'0',amount:round2(c.lateAmt)});
   if(c.earlyMin)deds.push({label:LB.dedEarly||'Early leaving',detail:String(Math.round(earlyHours*100)/100),amount:round2(c.earlyAmt)});
   if(c.prejoin)deds.push({label:LB.dedPrejoin||'Days before joining',detail:String(c.prejoin),amount:round2(prejoinAmt)});
@@ -1203,7 +1203,10 @@ function render(){
   if(!U.loaded){v.innerHTML='<div class="muted">Loading payroll…</div>';return}
   const f={payroll:viewPayroll,slip:viewSlip,archive:viewArchive,attendance:viewAttendance,staff:viewStaff,import:viewImport,design:viewDesign,rules:viewRules,data:viewData}[U.tab];
   const sy=window.scrollY;
-  v.innerHTML=shareBar()+f();
+  STATUS.half='Half day ('+(S.rules.halfDayFraction!=null?S.rules.halfDayFraction:0.5)+' leave)';
+  let body=f();
+  if(U.tab==='rules'){const lk=!!S.rules.locked;body=`<div class="note ${lk?'':'warn'}" style="display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:14px"><span><b>${lk?'Rules are locked.':'Rules are unlocked.'}</b> ${lk?'Nothing in Rules can be changed until you unlock them.':'Lock them when you finish so nothing changes by accident.'}</span><button class="btn ${lk?'':'pri'}" data-act="toggleLock">${lk?'Unlock to make changes':'Lock rules'}</button></div><fieldset ${lk?'disabled':''} style="border:0;padding:0;margin:0;min-width:0">${body}</fieldset>`}
+  v.innerHTML=shareBar()+body;
   window.scrollTo(0,sy);
   renderModal();
   fitSlips();
@@ -2368,18 +2371,20 @@ document.addEventListener('click',ev=>{
     case 'testHook':{U.hookMsg='Sending a test...';render();hookPost({test:true}).then(r=>{U.hookMsg='Script answered: '+JSON.stringify(r);render()}).catch(()=>{U.hookMsg='Could not reach the script. Check the web address. This only works from the website version, not inside claude.ai.';render()});break}
     case 'clearSheetData':{Object.keys(S.punches).forEach(id=>{if(S.punches[id].sheetDays){delete S.punches[id].sheetDays;Persist.put('punches',id)}});toast('Cleared the Google Sheet punches.');render();break}
     case 'addUnmatched':{const u=U.imp.unmatched[+v];const id=uid();S.staff[id]={id,name:u.name||('ID '+u.id),punchId:u.id||'',countryId:R.countries[0].id,active:true};Persist.put('staff',id);toast('Added. Open Staff to fill in salary details, then read the file again.');U.imp=null;render();break}
-    case 'addLine':{const s=S.staff[U.staffId];if(!s)break;const inp=document.getElementById('nl-'+v);const label=inp?inp.value.trim():'';if(!label){toast('Type a column name first.');break}
+    case 'addLine':{const s=S.staff[U.staffId];if(!s)break;if(R.locked){toast('Rules are locked. Unlock them in the Rules tab first.');break}const inp=document.getElementById('nl-'+v);const label=inp?inp.value.trim():'';if(!label){toast('Type a column name first.');break}
       const d=deptOf(R,s),key=v==='add'?'addLines':'dedLines';const tgt=d?(d[key]=d[key]||[]):(R[key]=R[key]||[]);
       if(slipLines(R,s)[v].some(x=>String(x.label).toLowerCase()===label.toLowerCase())){toast('That column already exists.');break}
       tgt.push({id:(v==='add'?'a':'d')+uid(),label});Persist.put('rules');toast('Added "'+label+'" to the rules for '+(d?d.name:'all departments')+'.');render();break}
-    case 'delLine':{const s=S.staff[U.staffId];if(!s)break;const [k,id]=[v.slice(0,3),v.slice(4)];const key=k==='add'?'addLines':'dedLines';const d=deptOf(R,s);
+    case 'delLine':{const s=S.staff[U.staffId];if(!s)break;if(R.locked){toast('Rules are locked. Unlock them in the Rules tab first.');break}const [k,id]=[v.slice(0,3),v.slice(4)];const key=k==='add'?'addLines':'dedLines';const d=deptOf(R,s);
       const di=d?(d[key]||[]).findIndex(x=>x.id===id):-1;
       if(di>=0){d[key].splice(di,1);U.armDel='';Persist.put('rules');render();break}
       const gi=(R[key]||[]).findIndex(x=>x.id===id);
       if(gi>=0){if(U.armDel!==v){U.armDel=v;toast('This column is shared by every department. Press the button again to remove it for all.');render();break}R[key].splice(gi,1);U.armDel='';Persist.put('rules');render()}
       break}
-    case 'addItem':getPath(R,v).push(TPL[v.split('.').pop()]());Persist.put('rules');render();break;
+    case 'toggleLock':R.locked=!R.locked;Persist.put('rules');toast(R.locked?'Rules locked.':'Rules unlocked. Remember to lock them again when you finish.');render();break;
+    case 'addItem':if(R.locked){toast('Rules are locked. Unlock them first.');break}getPath(R,v).push(TPL[v.split('.').pop()]());Persist.put('rules');render();break;
     case 'delItem':{
+      if(R.locked){toast('Rules are locked. Unlock them first.');break}
       const [k,i]=v.split(':');
       if(k==='countries'&&R.countries.length<2){toast('Keep at least one country.');break}
       if(k==='countries'){const cid=R.countries[+i].id;R.shifts=R.shifts.filter(sh=>sh.countryId!==cid)}
@@ -2445,6 +2450,7 @@ document.addEventListener('change',ev=>{
     t.value='';return}
   if(t.dataset.r!==undefined){
     const path=t.dataset.r;
+    if(S.rules.locked){toast('Rules are locked. Unlock them first.');render();return}
     let v=t.value;
     if(t.dataset.bool){v=t.type==='checkbox'?t.checked:(v==='true')}
     else if(t.type==='number')v=v===''?0:num(v);
