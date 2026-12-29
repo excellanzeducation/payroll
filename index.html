@@ -1257,7 +1257,8 @@ function empVal(m,f){
 }
 function slipParts(m,D){
   const c=m.c,cn=c.counts||{};
-  const val={total_days:c.payDays,days_worked:'<b>'+(c.fullDays!=null?c.fullDays:c.daysWorked)+'</b>',late:cn.late,half:cn.half,leave:round2(cn.absentLost!=null?cn.absentLost:cn.absent),paidleave:cn.paidleave,vacation:cn.vacation,wfh:cn.wfh};
+  const hf=S.rules.halfDayFraction!=null?num(S.rules.halfDayFraction):0.5;
+  const val={total_days:c.payDays,days_worked:'<b>'+(c.fullDays!=null?round2(c.fullDays+(cn.half||0)*(1-hf)):c.daysWorked)+'</b>',late:cn.late,half:cn.half,leave:round2((cn.absentLost!=null?cn.absentLost:cn.absent)+(cn.half||0)*hf),paidleave:cn.paidleave,vacation:cn.vacation,wfh:cn.wfh};
   const rows=D.particularRows.filter(r=>r.show!==false).filter(r=>!(r.key==='paidleave'||r.key==='vacation'||r.key==='wfh')||num(val[r.key])>0).map(r=>({label:r.label,value:r.key==='custom'?esc(r.value||''):String(val[r.key]==null?'':val[r.key])}));
   (c.parts||[]).forEach(p=>rows.push({label:esc(p.label),value:esc(p.value)||'-',raw:true}));
   return rows.map(r=>({label:r.raw?r.label:esc(r.label),value:r.value}));
