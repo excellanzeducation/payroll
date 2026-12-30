@@ -1281,7 +1281,7 @@ function empVal(m,f){
 function slipParts(m,D){
   const c=m.c,cn=c.counts||{};
   const hf=S.rules.halfDayFraction!=null?num(S.rules.halfDayFraction):0.5;
-  const val={total_days:c.vacCut?c.periodDays:c.payDays,days_worked:'<b>'+(c.fullDays!=null?round2(c.fullDays+(cn.half||0)*(1-hf)):c.daysWorked)+'</b>',late:cn.late,half:cn.half,leave:round2((cn.absentLost!=null?cn.absentLost:cn.absent)+(cn.half||0)*hf),paidleave:cn.paidleave,vacation:cn.vacation,wfh:cn.wfh};
+  const val={total_days:c.vacCut?c.periodDays:c.payDays,days_worked:'<b>'+(c.fullDays!=null?round2(c.fullDays+(cn.workPct!=null?0:(cn.half||0)*(1-hf))):c.daysWorked)+'</b>',late:cn.late,half:cn.half,leave:round2((cn.absentLost!=null?cn.absentLost:cn.absent)+(cn.half||0)*hf),paidleave:cn.paidleave,vacation:cn.vacation,wfh:cn.workPct!=null?round2((cn.wfh||0)+(cn.half||0)*(1-hf)):cn.wfh};
   const rows=D.particularRows.filter(r=>r.show!==false).filter(r=>!(r.key==='paidleave'||r.key==='vacation'||r.key==='wfh')||num(val[r.key])>0).map(r=>({label:r.label,value:r.key==='custom'?esc(r.value||''):String(val[r.key]==null?'':val[r.key])}));
   (c.parts||[]).forEach(p=>rows.push({label:esc(p.label),value:esc(p.value)||'-',raw:true}));
   return rows.map(r=>({label:r.raw?r.label:esc(r.label),value:r.value}));
@@ -1585,6 +1585,7 @@ function viewAttendance(){
   return `<div class="row" style="margin-bottom:14px">${staffSel()}${monthSel()}</div>
   ${paid?'<div class="note" style="margin-bottom:14px">This month is Approved and archived. Changes here will not alter the archived slip. Set the slip to Pending first if it must be recalculated.</div>':''}
   <div class="chips" style="margin-bottom:10px">${chips}</div>
+  ${(tally.absent&&!paid)?`<div class="note" style="margin-bottom:10px">No attendance for some working days (for example a new joiner or someone leaving for vacation, with no punches)? <button class="btn sm" data-act="allPresent">Mark ${tally.absent} day${tally.absent>1?'s':''} with no attendance as ${c.counts.workPct!=null?'work from home':'present'}</button> You can still change any day with Override.</div>`:''}
   <div class="card" style="margin-bottom:14px"><div class="small"><b>Slip count:</b> days worked <b>${c.fullDays}</b> + half days <b>${cn.half}</b> + leave <b>${round2(cn.absentLost!=null?cn.absentLost:cn.absent)}</b>${other?' + paid leave / vacation / work from home / not in service <b>'+other+'</b>':''} = <b>${round2(c.fullDays+cn.half+cn.absent+other)}</b> of ${c.payDays} pay days. This period has ${c.cycleDays} calendar days; salary is always based on ${c.payDays}. Attendance deductions: <b>${esc(c.cur)} ${money(cn.lateAmt+cn.halfAmt+cn.absentAmt+cn.earlyAmt+(cn.wfhAmt||0))}</b>.</div>
    <div style="margin-top:6px">${dl('Late',dd.late)}${dl('Half days',dd.half)}${dl('Leave',dd.absent)}${dl('Paid leave',dd.paidleave)}${dl('Work from home',dd.wfh)}${dl('Vacation',dd.vacation)}</div></div>
   <div class="tw"><table class="t"><thead><tr><th>Date</th><th>Day</th><th>Check-in</th><th>Check-out</th><th>Result</th><th>Note</th><th class="r">Cut</th><th>Override</th><th></th></tr></thead><tbody>${rows||'<tr><td colspan="9" class="muted">No days with this result.</td></tr>'}</tbody></table></div>
@@ -2375,6 +2376,7 @@ document.addEventListener('click',ev=>{
     case 'delPerm':U.draft.permissions.splice(+v,1);renderModal();break;
     case 'addWfh':(U.draft.wfh=U.draft.wfh||[]).push({id:'w'+uid(),from:'',to:'',percent:'',note:''});renderModal();break;
     case 'delWfh':U.draft.wfh.splice(+v,1);renderModal();break;
+    case 'allPresent':{const s=S.staff[U.staffId];if(!s)break;const c0=calc(s,U.ym);const ov=c0.counts.workPct!=null?'wfh':'present';const e=ensureEntry(s.id,U.ym);e.dayOv=e.dayOv||{};let n=0;c0.days.forEach(r=>{if(r.status==='absent'&&!r.in&&!r.manual&&(r.override||'auto')==='auto'){e.dayOv[r.date]=ov;n++}});Persist.put('months',s.id);toast(n+' day'+(n===1?'':'s')+' marked.');render();break}
     case 'resetDay':{const e=ensureEntry(U.staffId,U.ym);if(e.manual)delete e.manual[v];Persist.put('months',U.staffId);render();break}
     case 'template':saveFile('Punch-import-template.csv','Machine ID,Name,Date,Check In,Check Out\n101,Ahmed Ali,21/10/2026,09:48,19:03\n101,Ahmed Ali,22/10/2026,10:05,19:10\n102,Sara Khan,21/10/2026,09:40,19:02\n');break;
     case 'readPaste':buildImport(textToRows($('#paste').value));break;
