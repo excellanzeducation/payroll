@@ -750,7 +750,7 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
   if(c.earlyMin)deds.push({label:LB.dedEarly||'Early leaving',detail:String(Math.round(earlyHours*100)/100),amount:round2(c.earlyAmt)});
   if(c.prejoin)deds.push({label:LB.dedPrejoin||'Days before joining',detail:String(c.prejoin),amount:round2(prejoinAmt)});
   if(c.left)deds.push({label:LB.dedLeft||'Days after last working day',detail:String(c.left),amount:round2(Math.min(c.left,rules.payDays)*daily)});
-  if(c.wfh||c.wfhAmt){const ps=Object.keys(c.wfhPcts||{}).map(Number);const dp=ps.length===1?String(round2(100-ps[0])):'mixed';const wl=String(rules.wfhDedLabel||'Work from home ({pct}% of the deduction)').replace(/\{pct\}/g,dp);deds.push({label:wl,detail:String(c.wfh),amount:round2(c.wfhAmt)})}
+  /* work from home: the reduced pay is not a deduction line; it lowers the gross (the pay actually earned) instead */
   Object.keys(c.cats).forEach(k=>{const o=c.cats[k];deds.push({label:o.label,detail:String(o.n),amount:round2(o.amt)})});
   if(c.vacation)deds.push({label:LB.dedVacation||'Vacation days (paid on leave salary slip)',detail:String(c.vacation),amount:round2(c.vacation*daily)});
   SL.ded.forEach(l=>deds.push({id:l.id,label:l.label,detail:'',amount:round2(num((entry.ded||{})[l.id])),std:true}));
@@ -784,9 +784,10 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
   }).filter(p=>p.label);
   const addTotal=round2(adds.reduce((s,x)=>s+x.amount,0));
   const dedTotal=round2(deds.reduce((s,x)=>s+x.amount,0));
-  const gross=round2(total+addTotal);
+  const wfhCut=round2(c.wfhAmt||0);
+  const gross=round2(total+addTotal-wfhCut);
   const net=opts.range?round2(gross-dedTotal):roundNetAmt(rules,gross-dedTotal);
-  return {days,total,daily,start,end,counts:c,daysWorked,fullDays,cycleDays,range:!!opts.range,vacCut,periodDays:baseDays,earlyHours,adds,deds,addTotal,dedTotal,gross,net,payDays:rules.payDays,cur,countryName:country.name,vars,dept:SL.dept?SL.dept.name:'',parts};
+  return {days,total,daily,start,end,counts:c,daysWorked,fullDays,cycleDays,range:!!opts.range,vacCut,periodDays:baseDays,earlyHours,adds,deds,addTotal,dedTotal,wfhCut,gross,net,payDays:rules.payDays,cur,countryName:country.name,vars,dept:SL.dept?SL.dept.name:'',parts};
 }
 
 /* Salary month (YYYY-MM) whose attendance period contains a date. */
