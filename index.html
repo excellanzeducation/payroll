@@ -384,6 +384,7 @@ function normalizeRules(r){
   if(!out.emailSubject)out.emailSubject='{type} - {month}';
   if(!out.leaveFormula)out.leaveFormula='basic / pay_days * days';
   if(out.wfhPercent==null||out.wfhPercent==='')out.wfhPercent=60;
+  if(out.vacCut==null)out.vacCut=true;
   if(out.leaveWords==null)out.leaveWords='leave, absent';
   {const need='office, work from office, wfo, oofice, ofice, offce, work from ofice';const have=String(out.officeWords==null?'':out.officeWords).split(',').map(x=>x.trim()).filter(Boolean);const hl=have.map(x=>x.toLowerCase());out.officeWords=have.concat(need.split(',').map(x=>x.trim()).filter(x=>!hl.includes(x))).join(', ')}
   if(out.holidayWords==null)out.holidayWords='public holiday, holiday, ph';
@@ -669,6 +670,20 @@ function roundNetAmt(rules,raw){
 /* ---------- one month for one person ---------- */
 function calcMonth(staff,ym,rules,punchDays,entry,opts){
   entry=entry||{};opts=opts||{};
+  /* going on vacation: like a resignation, the month's salary runs from the start of the month (the same "counted from" setting as a final settlement) to the last working day before the vacation; the vacation itself is paid on the leave salary slip */
+  let vacCut=null;
+  if(!opts.range&&rules.vacCut!==false&&!staff.exitDate){
+    const cy=cycleRange(ym,rules),cs=ymd(cy.start),ce=ymd(cy.end);
+    const v=(staff.vacations||[]).filter(x=>x.from&&x.to&&x.from>cs&&x.from<=ce).sort((x,y)=>x.from<y.from?-1:1)[0];
+    if(v){
+      const last=ymd(new Date(parseYmd(v.from).getTime()-864e5));
+      const mode=rules.finalFrom||'monthStart';
+      let from=mode==='cycleStart'?cs:last.slice(0,8)+'01';
+      if(from<cs)from=cs;if(from>last)from=last;
+      vacCut={from,to:last,vacFrom:v.from,vacTo:v.to};
+      opts=Object.assign({},opts,{range:{from,to:last}});
+    }
+  }
   const dayOv=entry.dayOv||{},manual=entry.manual||{};
   const country=staffCountry(rules,staff);
   const cur=staffCur(rules,staff);
@@ -771,7 +786,7 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
   const dedTotal=round2(deds.reduce((s,x)=>s+x.amount,0));
   const gross=round2(total+addTotal);
   const net=opts.range?round2(gross-dedTotal):roundNetAmt(rules,gross-dedTotal);
-  return {days,total,daily,start,end,counts:c,daysWorked,fullDays,cycleDays,range:!!opts.range,earlyHours,adds,deds,addTotal,dedTotal,gross,net,payDays:rules.payDays,cur,countryName:country.name,vars,dept:SL.dept?SL.dept.name:'',parts};
+  return {days,total,daily,start,end,counts:c,daysWorked,fullDays,cycleDays,range:!!opts.range,vacCut,periodDays:baseDays,earlyHours,adds,deds,addTotal,dedTotal,gross,net,payDays:rules.payDays,cur,countryName:country.name,vars,dept:SL.dept?SL.dept.name:'',parts};
 }
 
 /* Salary month (YYYY-MM) whose attendance period contains a date. */
@@ -1185,7 +1200,7 @@ const fmtPaid=iso=>{try{const d=new Date(iso);return fmtD(ymd(d))}catch(e){retur
 function makeSnap(s,ym,c,e){
   return {staffId:s.id,ym,paidAt:new Date().toISOString(),cur:c.cur,
     staff:{name:s.name,designation:s.designation||'',branch:s.branch||'',joiningDate:s.joiningDate||'',empNo:s.empNo||'',basic:num(s.basic),incremented:num(s.incremented),allowances:num(s.allowances),accommodation:num(s.accommodation),lastIncDate:s.lastIncDate||'',lastIncAmount:num(s.lastIncAmount),extras:clone(s.extras||[])},
-    calc:{custom:c.custom,customTiles:c.customTiles,customPct:c.customPct,customPct2:c.customPct2,customWfh:c.customWfh,customPay:c.customPay,dept:c.dept,parts:c.parts,total:c.total,payDays:c.payDays,daysWorked:c.daysWorked,fullDays:c.fullDays,cycleDays:c.cycleDays,counts:c.counts,adds:c.adds,deds:c.deds,addTotal:c.addTotal,dedTotal:c.dedTotal,gross:c.gross,net:c.net,cur:c.cur,startStr:ymd(c.start),endStr:ymd(c.end)},
+    calc:{custom:c.custom,customTiles:c.customTiles,customPct:c.customPct,customPct2:c.customPct2,customWfh:c.customWfh,customPay:c.customPay,dept:c.dept,parts:c.parts,total:c.total,payDays:c.payDays,vacCut:c.vacCut,periodDays:c.periodDays,daysWorked:c.daysWorked,fullDays:c.fullDays,cycleDays:c.cycleDays,counts:c.counts,adds:c.adds,deds:c.deds,addTotal:c.addTotal,dedTotal:c.dedTotal,gross:c.gross,net:c.net,cur:c.cur,startStr:ymd(c.start),endStr:ymd(c.end)},
     notes:e.notes||'',company:clone(S.rules.company),design:designForSnap('month')};
 }
 function liveModel(s,c,ym){
@@ -1265,7 +1280,7 @@ function empVal(m,f){
 function slipParts(m,D){
   const c=m.c,cn=c.counts||{};
   const hf=S.rules.halfDayFraction!=null?num(S.rules.halfDayFraction):0.5;
-  const val={total_days:c.payDays,days_worked:'<b>'+(c.fullDays!=null?round2(c.fullDays+(cn.half||0)*(1-hf)):c.daysWorked)+'</b>',late:cn.late,half:cn.half,leave:round2((cn.absentLost!=null?cn.absentLost:cn.absent)+(cn.half||0)*hf),paidleave:cn.paidleave,vacation:cn.vacation,wfh:cn.wfh};
+  const val={total_days:c.vacCut?c.periodDays:c.payDays,days_worked:'<b>'+(c.fullDays!=null?round2(c.fullDays+(cn.half||0)*(1-hf)):c.daysWorked)+'</b>',late:cn.late,half:cn.half,leave:round2((cn.absentLost!=null?cn.absentLost:cn.absent)+(cn.half||0)*hf),paidleave:cn.paidleave,vacation:cn.vacation,wfh:cn.wfh};
   const rows=D.particularRows.filter(r=>r.show!==false).filter(r=>!(r.key==='paidleave'||r.key==='vacation'||r.key==='wfh')||num(val[r.key])>0).map(r=>({label:r.label,value:r.key==='custom'?esc(r.value||''):String(val[r.key]==null?'':val[r.key])}));
   (c.parts||[]).forEach(p=>rows.push({label:esc(p.label),value:esc(p.value)||'-',raw:true}));
   return rows.map(r=>({label:r.raw?r.label:esc(r.label),value:r.value}));
@@ -1949,7 +1964,8 @@ function viewRules(){
   <div class="card"><h3>Lines on every slip (all departments)</h3><div class="grid2"><div class="stack" style="gap:8px"><div class="cardhead" style="margin:0"><b class="small">Additions</b>${add('addLines','Add')}</div>${lines(R.addLines,'addLines')}</div><div class="stack" style="gap:8px"><div class="cardhead" style="margin:0"><b class="small">Deductions</b>${add('dedLines','Add')}</div>${lines(R.dedLines,'dedLines')}</div></div></div>
   <div class="card"><div class="cardhead"><h3>Custom rules</h3>${add('customRules','Add custom rule')}</div><p class="muted small" style="margin:0 0 12px">Your own additions or deductions that calculate automatically on every slip, for example an attendance bonus or 5% of basic.</p><div class="stack" style="gap:12px">${cr||'<p class="muted small" style="margin:0">No custom rules yet.</p>'}</div></div>
   <div class="card"><h3>Leave salary</h3><div class="grid3"><label class="lbl"><span>Leave salary is calculated from</span><select data-r="leaveSalaryBase">${opts([['basic','Basic + incremented salary'],['total','Total salary'],['formula','My own equation']],R.leaveSalaryBase||'basic')}</select></label>${R.leaveSalaryBase==='formula'?`<label class="lbl" style="grid-column:span 2"><span>Equation</span><input type="text" data-r="leaveFormula" value="${esc(R.leaveFormula||'')}" placeholder="basic / pay_days * days"></label>`:''}</div>${R.leaveSalaryBase==='formula'?(leaveFormulaError(R.leaveFormula)?`<div class="note bad" style="margin-top:8px">${esc(leaveFormulaError(R.leaveFormula))}</div>`:'<div class="small muted" style="margin-top:6px">Equation is valid.</div>')+`<div class="small muted">Names: ${LEAVE_VARS.join(', ')}. Example: (basic + accommodation) / pay_days * days. You can also set a different equation for a single vacation on its Leave salary slip.</div>`:''}<p class="muted small" style="margin:8px 0 0">Leave salary for a vacation = days of vacation \u00d7 (that salary \u00f7 total number of days). Vacations are added on each Staff record. The company name, approver and footer text are now in the Slip design tab.</p></div>
-  <div class="card"><h3>Final settlement</h3><div class="grid3"><label class="lbl"><span>Salary is counted from</span><select data-r="finalFrom">${opts([['monthStart','First day of the last working month'],['cycleStart','Start of the attendance period (21st)']],R.finalFrom||'monthStart')}</select></label></div><p class="muted small" style="margin:8px 0 0">Example: resigned on 4 December. With the first option only 1 to 4 December is counted; with the second, 21 November to 4 December. This applies to the final settlement only, never the monthly slip. You can change it for one person on their Final settlement slip.</p></div>
+  <div class="card"><h3>Final settlement</h3><div class="grid3"><label class="lbl"><span>Salary is counted from</span><select data-r="finalFrom">${opts([['monthStart','First day of the last working month'],['cycleStart','Start of the attendance period (21st)']],R.finalFrom||'monthStart')}</select></label></div><p class="muted small" style="margin:8px 0 0">Example: resigned on 4 December. With the first option only 1 to 4 December is counted; with the second, 21 November to 4 December. This applies to the final settlement only, never the monthly slip. You can change it for one person on their Final settlement slip.</p>
+  <label class="cb" style="margin-top:10px"><input type="checkbox" data-r="vacCut" data-bool="1" ${R.vacCut!==false?'checked':''}> Staff going on vacation: count the month's salary only up to the last working day before the vacation, the same way as a resignation (the vacation is paid on the leave salary slip)</label></div>
   <div class="card"><h3>WhatsApp message</h3><label class="lbl"><span>Message text (opens in WhatsApp for the staff member's number)</span><textarea data-r="whatsappText" style="font-family:inherit;font-size:13px">${esc(R.whatsappText||'')}</textarea></label><p class="muted small" style="margin:8px 0 0">Tokens: {name}, {type}, {month}, {cur}, {net}, {gross}, {company}. Set each person's WhatsApp number on the Staff record. WhatsApp cannot receive a file from this page, so download the PDF first and attach it in the chat.</p></div>
   <div>${U.confirm==='resetRules'?'<button class="btn bad" data-act="resetRules">Click again to reset all rules</button>':'<button class="btn" data-act="resetRules">Reset rules to Excellanz defaults</button>'}</div></div>`;
 }
