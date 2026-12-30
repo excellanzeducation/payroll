@@ -500,10 +500,10 @@ function evalDay(dateStr,times,manual,override,staff,rules,base,mark){
   if(staff.exitDate&&dateStr>staff.exitDate){r.status='left';r.note='After last working day';return r}
   if((base.vacs||[]).some(v=>v.from&&v.to&&dateStr>=v.from&&dateStr<=v.to)){r.status='vacation';r.note='On vacation (leave salary)';return r}
   const wf=wfhFor(staff,rules,dateStr);
+  let staffPc=null,staffModeName='';
   const wfhDay=(pc,note)=>{r.status='wfh';r.wfhPct=pc;r.deduct=base.daily*Math.max(0,1-pc/100);r.note=note+' ('+pc+'% pay)';return r};
   /* the percent of a staff member whose own work mode pays less than 100% (null for office staff) */
-  let staffPc=null,staffModeName='';
-  {const dm=modeById(rules,staff.workMode);if(dm){const own=staff.workPct!==''&&staff.workPct!=null&&isFinite(+staff.workPct);const pc=own?num(staff.workPct):num(dm.percent);if(pc<100){staffPc=pc;staffModeName=dm.name}}}
+  {const dm=modeById(rules,staff.workMode);if(dm){const own=staff.workPct!==''&&staff.workPct!=null&&isFinite(+staff.workPct);const pc=own?num(staff.workPct):num(dm.percent);if(pc<100){staffPc=pc;staffModeName=dm.name;r.staffPc=pc}}}
   if(wf&&(!override||override==='auto'||override==='wfh')){r.wfhPct=wf.percent;r.status='wfh';r.deduct=base.daily*Math.max(0,1-wf.percent/100);r.note='Work from home ('+wf.percent+'% pay)'+(wf.note?' \u00b7 '+wf.note:'');return r}
   if(override==='wfh')return wfhDay(staffPc!=null?staffPc:wfhDefault(rules),'Work from home');
   if(/^mode:/.test(override||'')){const m=modeById(rules,override.slice(5));if(m&&num(m.percent)<100)return wfhDay(num(m.percent),m.name)}
@@ -609,7 +609,7 @@ function finishDay(r,st,sched,base,rules,ov){
     else{r.status='ontime'}
   }
   if(st==='late')r.deduct=lateAmt;
-  if(st==='half'){r.deduct=base.daily*rules.halfDayFraction;if(r.alsoLate){r.lateAmt=lateAmt;r.deduct+=lateAmt}}
+  if(st==='half'){r.deduct=base.daily*rules.halfDayFraction;if(r.staffPc!=null){r.wfhExtra=base.daily*Math.max(0,1-r.staffPc/100)*(base.dayScale||1);r.wfhPct=r.staffPc;r.deduct*=r.staffPc/100}if(r.alsoLate){r.lateAmt=lateAmt;r.deduct+=lateAmt}}
   if(st==='absent'){const paid=Math.min(1,Math.max(0,num(sched.leavePaid)));r.lost=rules.absentDays*(1-paid);r.deduct=base.daily*r.lost;if(paid)r.note=(r.note?r.note+' \u00b7 ':'')+'Paid '+paid+' day on leave'}
   if((rules.earlyMode==='hourly'||rules.hourBasis==='early'||rules.hourBasis==='both')&&!ov&&r.out&&(st==='ontime'||st==='late'||st==='half')){
     const short=toMin(sched.end)-toMin(r.out)-num(rules.earlyGraceMin);
@@ -715,7 +715,7 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
     if(r.wfhOff){(c.wfhPcts=c.wfhPcts||{})[r.wfhPct]=1;c.wfh++;c.wfhAmt+=r.deduct;c.dates.wfh.push(ds);c.wfhLost=(c.wfhLost||0)+(daily>0?r.deduct/daily:0)}
     if(r.status==='wfh'){c.wfh++;c.wfhAmt+=r.deduct;c.wfhLost=(c.wfhLost||0)+(daily>0?r.deduct/daily:1-(r.wfhPct||0)/100);(c.wfhPcts=c.wfhPcts||{})[r.wfhPct]=1;c.dates.wfh.push(ds)}
     if(r.status==='cat'){const k=r.cat;const o=c.cats[k]||(c.cats[k]={n:0,amt:0,label:r.catLabel||k});o.n++;o.amt+=r.deduct}
-    if(r.status==='half'){c.half++;c.dates.half.push(ds);if(r.alsoLate){c.late++;c.lateAmt+=r.lateAmt;c.halfAmt+=r.deduct-r.lateAmt}else c.halfAmt+=r.deduct}
+    if(r.status==='half'){if(r.wfhExtra){c.wfhAmt+=r.wfhExtra;(c.wfhPcts=c.wfhPcts||{})[r.wfhPct]=1}c.half++;c.dates.half.push(ds);if(r.alsoLate){c.late++;c.lateAmt+=r.lateAmt;c.halfAmt+=r.deduct-r.lateAmt}else c.halfAmt+=r.deduct}
     if(r.status==='absent'){if(r.wfhExtra){c.wfhAmt+=r.wfhExtra;(c.wfhPcts=c.wfhPcts||{})[r.wfhPct]=1}c.dates.absent.push(ds);c.absent++;c.absentAmt+=r.deduct;c.absentLost+=(r.lost!=null?r.lost:rules.absentDays)}
     if(r.status==='vacation'){c.vacation++;c.dates.vacation.push(ds)}
     if(r.status==='left')c.left++;
