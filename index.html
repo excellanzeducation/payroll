@@ -414,6 +414,13 @@ function inScope(item,staff,rules){
   return (item.staffIds||[]).includes(staff.id);
 }
 
+/* a vacation's own dates, unless the payroll officer typed the last paid day before it and/or the first paid day after it */
+function effVac(v){
+  const o=Object.assign({},v);
+  if(v.payUntil)o.from=ymd(new Date(parseYmd(v.payUntil).getTime()+864e5));
+  if(v.payFrom)o.to=ymd(new Date(parseYmd(v.payFrom).getTime()-864e5));
+  return o;
+}
 function cycleRange(ym,rules){
   const [y,m]=ym.split('-').map(Number);
   return {start:new Date(y,m-2,rules.cycleStartDay),end:new Date(y,m-1,rules.cycleEndDay)};
@@ -671,6 +678,7 @@ function roundNetAmt(rules,raw){
 function calcMonth(staff,ym,rules,punchDays,entry,opts){
   entry=entry||{};opts=opts||{};
   /* going on vacation: like a resignation, the month's salary runs from the start of the month (the same "counted from" setting as a final settlement) to the last working day before the vacation; the vacation itself is paid on the leave salary slip */
+  if((staff.vacations||[]).some(v=>v.payUntil||v.payFrom))staff=Object.assign({},staff,{vacations:staff.vacations.map(effVac)});
   let vacCut=null;
   if(!opts.range&&rules.vacCut!==false&&!staff.exitDate){
     const cy=cycleRange(ym,rules),cs=ymd(cy.start),ce=ymd(cy.end);
@@ -692,16 +700,17 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
       }
       const back=ymd(new Date(parseYmd(v.to).getTime()+864e5));
       const mEnd=ymd(new Date(parseYmd(v.to).getFullYear(),parseYmd(v.to).getMonth()+1,0));
-      if(v.to.slice(0,7)===ym&&back>ce&&back<=mEnd&&v.from<=cs){
+      if(v.to.slice(0,7)===ym&&back<=mEnd&&v.from<=cs){
         /* returns after the 20th: this month's salary is from the day after the vacation to the end of the month */
         vacCut={kind:'return',from:back,to:mEnd,vacFrom:v.from,vacTo:v.to};
         opts=Object.assign({},opts,{range:{from:back,to:mEnd,free:true}});break;
       }
-      if(v.to>=cs&&v.to<=ce&&v.to.slice(0,7)!==ym&&v.from<=cs){
-        /* the days to the end of the return month were paid on that month's slip, so this period starts on the 1st after it */
-        const nf=ymd(new Date(parseYmd(v.to).getFullYear(),parseYmd(v.to).getMonth()+1,1));
-        if(nf<=ce){vacCut={kind:'afterReturn',from:nf,to:ce,vacFrom:v.from,vacTo:v.to};opts=Object.assign({},opts,{range:{from:nf,to:ce}});break}
-      }
+      /* the month after a return slip: that slip already paid to the end of the return month, so this period starts on the 1st (no day is paid twice) */
+      {const [yy,mm]=ym.split('-').map(Number);const pd=new Date(yy,mm-2,1);const pm=pd.getFullYear()+'-'+pad(pd.getMonth()+1);
+       if(v.to.slice(0,7)===pm&&back<=mEnd&&v.from<=ymd(cycleRange(pm,rules).start)){
+         const nf=ym+'-01';
+         if(nf>cs&&nf<=ce){vacCut={kind:'afterReturn',from:nf,to:ce,vacFrom:v.from,vacTo:v.to};opts=Object.assign({},opts,{range:{from:nf,to:ce}});break}
+       }}
     }
   }
   const dayOv=entry.dayOv||{},manual=entry.manual||{};
@@ -856,6 +865,7 @@ function calcFinal(staff,rules,punchDays,entry){
 }
 /* Leave salary for one vacation (a separate slip). */
 function calcLeave(staff,vac,rules){
+  vac=effVac(vac);
   const days=Math.max(0,Math.round((parseYmd(vac.to)-parseYmd(vac.from))/86400000)+1);
   const mode=rules.leaveSalaryBase;
   const base=mode==='total'?salaryTotal(staff):num(staff.basic)+num(staff.incremented);
@@ -1657,7 +1667,7 @@ function renderModal(){
    ${(d.wfh||[]).map((x,i)=>`<div class="inl"><label class="lbl"><span>From</span><input type="date" data-dl="wfh.${i}.from" value="${esc(x.from||'')}"></label><label class="lbl"><span>To (last day)</span><input type="date" data-dl="wfh.${i}.to" value="${esc(x.to||'')}"></label><label class="lbl" style="max-width:130px"><span>Paid % (blank = ${esc(String(wfhDefault(S.rules)))})</span><input type="number" step="any" data-dl="wfh.${i}.percent" value="${esc(x.percent??'')}"></label><label class="lbl"><span>Note</span><input type="text" data-dl="wfh.${i}.note" value="${esc(x.note||'')}"></label><button class="btn sm bad" data-act="delWfh" data-v="${i}">Remove</button></div>`).join('')||'<p class="muted small" style="margin:6px 0 0">No work-from-home dates.</p>'}
    <div class="sep"></div>
    <div class="cardhead"><b class="small">Vacations (leave salary)</b><button class="btn sm" data-act="addVac">Add vacation</button></div>
-   ${(d.vacations||[]).map((v,i)=>`<div class="inl"><label class="lbl"><span>From</span><input type="date" data-dv="${i}:from" value="${esc(v.from||'')}"></label><label class="lbl"><span>To (last day)</span><input type="date" data-dv="${i}:to" value="${esc(v.to||'')}"></label><label class="lbl"><span>Note</span><input type="text" data-dv="${i}:note" value="${esc(v.note||'')}"></label><button class="btn sm bad" data-act="delVac" data-v="${i}">Remove</button></div>`).join('')||'<p class="muted small" style="margin:6px 0 0">No vacations. During a vacation only leave salary is paid, on a separate Leave salary slip, and the monthly slip does not count those days.</p>'}
+   ${(d.vacations||[]).map((v,i)=>`<div class="inl"><label class="lbl"><span>From</span><input type="date" data-dv="${i}:from" value="${esc(v.from||'')}"></label><label class="lbl"><span>To (last day)</span><input type="date" data-dv="${i}:to" value="${esc(v.to||'')}"></label><label class="lbl"><span>Note</span><input type="text" data-dv="${i}:note" value="${esc(v.note||'')}"></label><button class="btn sm bad" data-act="delVac" data-v="${i}">Remove</button></div><div class="inl" style="margin:-4px 0 8px"><label class="lbl"><span>Manual: last paid day before the vacation (optional)</span><input type="date" data-dv="${i}:payUntil" value="${esc(v.payUntil||'')}"></label><label class="lbl"><span>Manual: first paid day after the vacation (optional)</span><input type="date" data-dv="${i}:payFrom" value="${esc(v.payFrom||'')}"></label></div>`).join('')||'<p class="muted small" style="margin:6px 0 0">No vacations. During a vacation only leave salary is paid, on a separate Leave salary slip, and the monthly slip does not count those days.</p>'}
    <div class="sep"></div>
    <label class="cb"><input type="checkbox" data-d="active" ${d.active===false?'':'checked'}> Active (shown in payroll)</label>
    <div class="row spread" style="margin-top:16px"><div>${d._new?'':(U.confirm==='delStaff'?'<button class="btn bad" data-act="delStaff">Click again to delete this staff and their punches (paid slips stay in the archive)</button>':'<button class="btn bad" data-act="delStaff">Delete</button>')}</div><div class="row"><button class="btn" data-act="closeModal">Cancel</button><button class="btn pri" data-act="saveStaff">Save</button></div></div></div>`;
