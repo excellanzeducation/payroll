@@ -690,6 +690,18 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
         vacCut={kind:'after',from:v.from,to:ce,vacFrom:v.from,vacTo:v.to};
         opts=Object.assign({},opts,{range:{from:v.from,to:ce}});break;
       }
+      const back=ymd(new Date(parseYmd(v.to).getTime()+864e5));
+      const mEnd=ymd(new Date(parseYmd(v.to).getFullYear(),parseYmd(v.to).getMonth()+1,0));
+      if(v.to.slice(0,7)===ym&&back>ce&&back<=mEnd&&v.from<=cs){
+        /* returns after the 20th: this month's salary is from the day after the vacation to the end of the month */
+        vacCut={kind:'return',from:back,to:mEnd,vacFrom:v.from,vacTo:v.to};
+        opts=Object.assign({},opts,{range:{from:back,to:mEnd,free:true}});break;
+      }
+      if(v.to>=cs&&v.to<=ce&&v.to.slice(0,7)!==ym&&v.from<=cs){
+        /* the days to the end of the return month were paid on that month's slip, so this period starts on the 1st after it */
+        const nf=ymd(new Date(parseYmd(v.to).getFullYear(),parseYmd(v.to).getMonth()+1,1));
+        if(nf<=ce){vacCut={kind:'afterReturn',from:nf,to:ce,vacFrom:v.from,vacTo:v.to};opts=Object.assign({},opts,{range:{from:nf,to:ce}});break}
+      }
     }
   }
   const dayOv=entry.dayOv||{},manual=entry.manual||{};
@@ -760,7 +772,7 @@ function calcMonth(staff,ym,rules,punchDays,entry,opts){
   if(c.left)deds.push({label:LB.dedLeft||'Days after last working day',detail:String(c.left),amount:round2(Math.min(c.left,rules.payDays)*daily)});
   /* work from home: the reduced pay is not a deduction line; it lowers the gross (the pay actually earned) instead */
   Object.keys(c.cats).forEach(k=>{const o=c.cats[k];deds.push({label:o.label,detail:String(o.n),amount:round2(o.amt)})});
-  if(c.vacation)deds.push({label:LB.dedVacation||'Vacation days (paid on leave salary slip)',detail:String(c.vacation),amount:round2(c.vacation*daily)});
+  if(c.vacation)deds.push({label:LB.dedVacation||'Vacation days (paid on leave salary slip)',detail:String(c.vacation),amount:round2(c.vacation*daily*(base.dayScale||1))});
   SL.ded.forEach(l=>deds.push({id:l.id,label:l.label,detail:'',amount:round2(num((entry.ded||{})[l.id])),std:true}));
   (entry.extra||[]).filter(x=>x.kind==='ded').forEach(x=>deds.push({label:x.label||'Deduction',detail:'',amount:round2(num(x.amount))}));
 
