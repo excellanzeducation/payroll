@@ -287,7 +287,7 @@ const DEFAULT_SLIP=()=>({
     totalAdditions:'Total additions',totalDeductions:'Total deductions',boxGross:'Total salary (salary + additions)',boxDed:'Total deductions',boxNet:'Net salary',
     words:'In words',status:'Status',approved:'Approved by',received:'Accepted & received by',nameLbl:'Name:',sigLbl:'Signature & date:',department:'Department',
     dedLeave:'Number of days leave taken',dedHalf:'Half-day cut',dedLate:'Late cut',dedEarly:'Early leaving',dedPrejoin:'Days before joining',dedVacation:'Vacation days (paid on leave salary slip)',dedWfh:'Work from home (reduced pay)',dayWfh:'Work from home days',
-    notesTitle:'Notes',fsPeriod:'Final settlement particulars',fsGross:'Total dues',fsNet:'Net settlement payable',fsStatus:'Employment status',fsJoined:'Date of joining',fsLastDay:'Last working day',fsService:'Service period',fsSalaryPeriod:'Salary counted',fsReason:'Remarks',finalSalary:'Salary up to last working day',dedLeft:'Days after last working day',lvPeriod:'Leave salary particulars',lvFrom:'Leave from',lvTo:'Leave to',lvDays:'Number of days',lvRate:'Salary per day',lvAmount:'Leave salary'},
+    notesTitle:'Notes',fsPeriod:'Final settlement particulars',fsGross:'Total dues',fsNet:'Net settlement payable',fsStatus:'Employment status',fsJoined:'Date of joining',fsLastDay:'Last working day',fsService:'Service period',fsSalaryPeriod:'Salary counted',fsReason:'Remarks',finalSalary:'Salary',dedLeft:'Days after last working day',lvPeriod:'Leave salary particulars',lvFrom:'Leave from',lvTo:'Leave to',lvDays:'Number of days',lvRate:'Salary per day',lvAmount:'Leave salary'},
   notes:'',footerText:'This salary slip is generated from the attendance machine records.',
   logo:'',headBg:'#0A0A09',finalTitle:'FINAL SETTLEMENT SLIP',acceptOn:'final',
   acceptText:'I hereby accept that I have received all my dues and I do not have any pending dues with the company.',
@@ -837,25 +837,26 @@ function servicePeriod(from,to){
 /* Final settlement for someone who resigned or was terminated. */
 function finalRange(staff,rules){
   const st=staff.settlement||{};
-  const ym=cycleYmFor(staff.exitDate,rules);
+  /* the salary month is the calendar month of the last working day (25 Dec -> December) */
+  const ym=staff.exitDate.slice(0,7);
   const cyc=cycleRange(ym,rules);
   const mode=st.fromMode||rules.finalFrom||'monthStart';
   let from;
   if(mode==='custom'&&st.fromDate)from=st.fromDate;
   else if(mode==='cycleStart')from=ymd(cyc.start);
   else from=staff.exitDate.slice(0,8)+'01';
-  if(from<ymd(cyc.start))from=ymd(cyc.start);
+  /* salary runs from the 1st of the month of the last working day, even when that is before the 21st */
   if(from>staff.exitDate)from=staff.exitDate;
   return {ym,from,to:staff.exitDate,mode};
 }
 function calcFinal(staff,rules,punchDays,entry){
   const fr=finalRange(staff,rules);
   const ym=fr.ym;
-  const mc=calcMonth(staff,ym,rules,punchDays,entry,{range:{from:fr.from,to:fr.to}});
+  const mc=calcMonth(staff,ym,rules,punchDays,entry,{range:{from:fr.from,to:fr.to,free:true}});
   const st=staff.settlement||{};
   const LB=(rules.slip&&rules.slip.labels)||{};
   const adds=[],deds=[];
-  if(st.includeSalary!==false)adds.push({label:(LB.finalSalary||'Salary up to last working day')+' ('+fmtD(fr.from)+' - '+fmtD(fr.to)+')',month:'',amount:mc.net});
+  if(st.includeSalary!==false)adds.push({label:(!LB.finalSalary||LB.finalSalary==='Salary up to last working day')?'Salary':LB.finalSalary,month:'',amount:mc.net});
   (st.adds||[]).forEach(x=>adds.push({label:x.label||'Addition',month:'',amount:round2(num(x.amount))}));
   (st.deds||[]).forEach(x=>deds.push({label:x.label||'Deduction',detail:'',amount:round2(num(x.amount))}));
   const addTotal=round2(adds.reduce((a,x)=>a+x.amount,0)),dedTotal=round2(deds.reduce((a,x)=>a+x.amount,0));
@@ -1144,6 +1145,17 @@ function ensureEntry(sid,ym){
   return d.cycles[ym]||(d.cycles[ym]={});
 }
 const pdays=sid=>{const d=S.punches[sid]||{};return (S.rules.punchSource==='sheet'?d.sheetDays:d.days)||{}};
+/* a resigned / terminated person: the last period runs from the 1st of the month of the last working day to that day. Days of the earlier attendance period that were already marked by hand are carried over. */
+const isFinalYm=(s,ym)=>!!(s&&s.exitType&&s.exitDate&&ym===s.exitDate.slice(0,7));
+function finalEntry(s){
+  /* the salary month's own marks, plus any made earlier under the attendance period that runs into the next month */
+  const ym=s.exitDate.slice(0,7),fr=finalRange(s,S.rules);
+  const [y,m]=ym.split('-').map(Number),ny=m===12?(y+1)+'-01':y+'-'+String(m+1).padStart(2,'0');
+  const e=getEntry(s.id,ym),ne=getEntry(s.id,ny);
+  const pick=(o)=>{const r={};Object.keys(o||{}).forEach(k=>{if(k>=fr.from&&k<=fr.to)r[k]=o[k]});return r};
+  return Object.assign({},e,{dayOv:Object.assign({},pick(ne.dayOv),e.dayOv||{}),manual:Object.assign({},pick(ne.manual),e.manual||{})});
+}
+const calcAtt=(s,ym)=>{if(s.payType!=='custom'&&isFinalYm(s,ym)){const fr=finalRange(s,S.rules);return calcMonth(s,ym,S.rules,pdays(s.id),finalEntry(s),{range:{from:fr.from,to:fr.to,free:true}})}return calc(s,ym)};
 const calc=(s,ym)=>{const c=calcMonth(s,ym,S.rules,pdays(s.id),getEntry(s.id,ym));return s.payType==='custom'?customCalc(s,ym,c):c};
 /* commission / custom-slip staff: everything on the slip is typed in, nothing comes from attendance */
 function customCalc(s,ym,c){
@@ -1425,8 +1437,8 @@ function leaveSlipHtml(m){
   return slipFrame(m,D,D.leaveTitle,`${esc(fmtD(c.from))} to ${esc(fmtD(c.to))}`,body,fname);
 }
 function finalModel(s){
-  const ym=cycleYmFor(s.exitDate,S.rules);
-  const c=calcFinal(s,S.rules,pdays(s.id),getEntry(s.id,ym));
+  const ym=s.exitDate.slice(0,7);
+  const c=calcFinal(s,S.rules,pdays(s.id),finalEntry(s));
   const st=s.settlement||{};
   return Object.assign({id:s.id,photo:s.photo},{name:s.name,designation:s.designation,branch:s.branch,joiningDate:s.joiningDate,empNo:s.empNo,basic:s.basic,incremented:s.incremented,allowances:s.allowances,accommodation:s.accommodation,lastIncDate:s.lastIncDate,lastIncAmount:s.lastIncAmount},{c,ym,cur:c.cur,status:st.status==='Paid'?'Pending':(st.status||'Pending'),notes:st.notes||'',company:S.rules.company,design:designFor('final'),final:true});
 }
@@ -1442,7 +1454,7 @@ function finalSlipHtml(m){
   const dedT=`<div class="sl-sec"><h3>${esc(L.deductions)}</h3><table><thead><tr><th></th><th class="n">${esc(L.colAmount)} (${esc(cur)})</th></tr></thead><tbody>${c.deds.map(a=>`<tr><td>${esc(a.label)}</td><td class="n ${a.amount?'':'z'}">${a.amount?money(a.amount):'-'}</td></tr>`).join('')||'<tr><td colspan="2" class="z">None</td></tr>'}<tr class="tot"><td>${esc(L.totalDeductions)}</td><td class="n">${money(c.dedTotal)}</td></tr></tbody></table></div>`;
   const net=`<div class="sl-net"><div><small>${esc(L.fsGross)}</small><b>${esc(cur)} ${money(c.gross)}</b></div><div><small>${esc(L.boxDed)}</small><b>${esc(cur)} ${money(c.dedTotal)}</b></div><div><small>${esc(L.fsNet)}</small><b>${esc(cur)} ${money(c.net)}</b></div></div>`;
   const custom=(D.order||[]).filter(k=>k.startsWith('c:')).map(k=>sec[k]||'').join('\n');
-  const body=[sec.employee,part,`<div class="sl-two">${addT}${dedT}</div>`,net,sec.words,sec.status,sec.notes,custom,sec.sign].join('\n');
+  const body=[sec.employee,sec.structure,part,`<div class="sl-two">${addT}${dedT}</div>`,net,sec.words,sec.status,sec.notes,custom,sec.sign].join('\n');
   const fname='Final-Settlement-'+String(m.name||'staff').replace(/[^A-Za-z0-9]+/g,'-')+'-'+c.exitDate;
   return slipFrame(m,D,D.finalTitle,`${esc(L.fsLastDay)} <b>${esc(fmtD(c.exitDate))}</b>`,body,fname);
 }
@@ -1592,7 +1604,7 @@ function viewAttendance(){
   const s=pickStaff();
   if(!s)return emptyStaff();
   const R=S.rules;
-  const c=calc(s,U.ym);
+  const c=calcAtt(s,U.ym);
   const paid=S.slips[slipId(s.id,U.ym)];
   const F=U.attF||'all';
   const tally={};c.days.forEach(r=>{tally[r.status]=(tally[r.status]||0)+1});
@@ -1614,6 +1626,7 @@ function viewAttendance(){
   const shifts=shiftsFor(R,s,ymd(c.end)).map(sh=>`${sh.name}${sh.validFrom||sh.validTo?' ('+(sh.validFrom?fmtD(sh.validFrom):'...')+' to '+(sh.validTo?fmtD(sh.validTo):'...')+')':''}: on time by ${sh.start}, late until ${sh.lateUntil}, shift ends ${sh.end}`).join('. ');
   return `<div class="row" style="margin-bottom:14px">${staffSel()}${monthSel()}</div>
   ${paid?'<div class="note" style="margin-bottom:14px">This month is Approved and archived. Changes here will not alter the archived slip. Set the slip to Pending first if it must be recalculated.</div>':''}
+  ${isFinalYm(s,U.ym)&&s.payType!=='custom'?`<div class="note" style="margin-bottom:10px"><b>${esc(s.exitType)}</b>: attendance is shown from <b>${esc(fmtD(ymd(c.start)))}</b> to the last working day, <b>${esc(fmtD(s.exitDate))}</b>. Days without attendance can be marked by hand with Override.</div>`:''}
   <div class="chips" style="margin-bottom:10px">${chips}</div>
   ${(tally.absent&&!paid)?`<div class="note" style="margin-bottom:10px">No attendance for some working days (for example a new joiner or someone leaving for vacation, with no punches)? <button class="btn sm" data-act="allPresent">Mark ${tally.absent} day${tally.absent>1?'s':''} with no attendance as ${c.counts.workPct!=null?'work from home':'present'}</button> You can still change any day with Override.</div>`:''}
   <div class="card" style="margin-bottom:14px"><div class="small"><b>Slip count:</b> days worked <b>${c.fullDays}</b> + half days <b>${cn.half}</b> + leave <b>${round2(cn.absentLost!=null?cn.absentLost:cn.absent)}</b>${other?' + paid leave / vacation / work from home / not in service <b>'+other+'</b>':''} = <b>${round2(c.fullDays+cn.half+cn.absent+other)}</b> of ${c.payDays} pay days. This period has ${c.cycleDays} calendar days; salary is always based on ${c.payDays}. Attendance deductions: <b>${esc(c.cur)} ${money(cn.lateAmt+cn.halfAmt+cn.absentAmt+cn.earlyAmt+(cn.wfhAmt||0))}</b>.</div>
@@ -2406,7 +2419,7 @@ document.addEventListener('click',ev=>{
     case 'delPerm':U.draft.permissions.splice(+v,1);renderModal();break;
     case 'addWfh':(U.draft.wfh=U.draft.wfh||[]).push({id:'w'+uid(),from:'',to:'',percent:'',note:''});renderModal();break;
     case 'delWfh':U.draft.wfh.splice(+v,1);renderModal();break;
-    case 'allPresent':{const s=S.staff[U.staffId];if(!s)break;const c0=calc(s,U.ym);const ov=c0.counts.workPct!=null?'wfh':'present';const e=ensureEntry(s.id,U.ym);e.dayOv=e.dayOv||{};let n=0;c0.days.forEach(r=>{if(r.status==='absent'&&!r.in&&!r.manual&&(r.override||'auto')==='auto'){e.dayOv[r.date]=ov;n++}});Persist.put('months',s.id);toast(n+' day'+(n===1?'':'s')+' marked.');render();break}
+    case 'allPresent':{const s=S.staff[U.staffId];if(!s)break;const c0=calcAtt(s,U.ym);const ov=c0.counts.workPct!=null?'wfh':'present';const e=ensureEntry(s.id,U.ym);e.dayOv=e.dayOv||{};let n=0;c0.days.forEach(r=>{if(r.status==='absent'&&!r.in&&!r.manual&&(r.override||'auto')==='auto'){e.dayOv[r.date]=ov;n++}});Persist.put('months',s.id);toast(n+' day'+(n===1?'':'s')+' marked.');render();break}
     case 'resetDay':{const e=ensureEntry(U.staffId,U.ym);if(e.manual)delete e.manual[v];Persist.put('months',U.staffId);render();break}
     case 'template':saveFile('Punch-import-template.csv','Machine ID,Name,Date,Check In,Check Out\n101,Ahmed Ali,21/10/2026,09:48,19:03\n101,Ahmed Ali,22/10/2026,10:05,19:10\n102,Sara Khan,21/10/2026,09:40,19:02\n');break;
     case 'readPaste':buildImport(textToRows($('#paste').value));break;
@@ -2469,7 +2482,7 @@ document.addEventListener('change',ev=>{
     setPath(o,p,t.type==='checkbox'?t.checked:t.value);
     if(p==='status'){
       const id='fs_'+st.id;
-      if(t.value==='Paid'){const c=calcFinal(st,S.rules,pdays(st.id),getEntry(st.id,cycleYmFor(st.exitDate,S.rules)));S.slips[id]={type:'final',staffId:st.id,ym:c.ym,paidAt:new Date().toISOString(),cur:c.cur,staff:{name:st.name,designation:st.designation||'',branch:st.branch||'',joiningDate:st.joiningDate||'',empNo:st.empNo||'',basic:num(st.basic),incremented:num(st.incremented),allowances:num(st.allowances),accommodation:num(st.accommodation),lastIncDate:st.lastIncDate||'',lastIncAmount:num(st.lastIncAmount)},calc:c,notes:o.notes||'',company:clone(S.rules.company),design:designForSnap()};Persist.put('slips',id);toast('Marked as Approved. The final settlement is stored in Approved slips.');afterApprove(id)}
+      if(t.value==='Paid'){const c=calcFinal(st,S.rules,pdays(st.id),finalEntry(st));S.slips[id]={type:'final',staffId:st.id,ym:c.ym,paidAt:new Date().toISOString(),cur:c.cur,staff:{name:st.name,designation:st.designation||'',branch:st.branch||'',joiningDate:st.joiningDate||'',empNo:st.empNo||'',basic:num(st.basic),incremented:num(st.incremented),allowances:num(st.allowances),accommodation:num(st.accommodation),lastIncDate:st.lastIncDate||'',lastIncAmount:num(st.lastIncAmount)},calc:c,notes:o.notes||'',company:clone(S.rules.company),design:designForSnap()};Persist.put('slips',id);toast('Marked as Approved. The final settlement is stored in Approved slips.');afterApprove(id)}
       else if(S.slips[id]){Persist.del('slips',id);toast('Archived final settlement removed.')}
     }
     Persist.put('staff',st.id);render();return}
