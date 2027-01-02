@@ -1146,6 +1146,8 @@ function ensureEntry(sid,ym){
 }
 const pdays=sid=>{const d=S.punches[sid]||{};return (S.rules.punchSource==='sheet'?d.sheetDays:d.days)||{}};
 /* a resigned / terminated person: the last period runs from the 1st of the month of the last working day to that day. Days of the earlier attendance period that were already marked by hand are carried over. */
+/* a leaver is left off the payroll of months after the final settlement's month: those days are paid on the final settlement */
+const leftBeforeYm=(s,ym)=>!!(s&&s.exitType&&s.exitDate&&s.exitDate.slice(0,7)<ym);
 const isFinalYm=(s,ym)=>!!(s&&s.exitType&&s.exitDate&&ym===s.exitDate.slice(0,7));
 function finalEntry(s){
   /* the salary month's own marks, plus any made earlier under the attendance period that runs into the next month */
@@ -1292,8 +1294,8 @@ function staffSel(){
 const joinCur=(m,k)=>Object.keys(m).sort().map(c=>c+' '+money(m[c][k])).join('  ·  ')||'-';
 
 function viewPayroll(){
-  const all=activeStaff();
-  if(!all.length)return emptyStaff();
+  if(!activeStaff().length)return emptyStaff();
+  const all=activeStaff().filter(s=>!leftBeforeYm(s,U.ym));
   const list=all.filter(s=>(!U.dept||U.dept==='all'||(U.dept==='none'?!deptOf(S.rules,s):s.deptId===U.dept))&&(!U.country||U.country==='all'||staffCountry(S.rules,s).id===U.country));
   const rows=list.map(s=>{const x=effective(s,U.ym);return {s,c:x.c,sn:x.sn,e:getEntry(s.id,U.ym)}});
   const tot={};rows.forEach(r=>{const t=tot[r.c.cur]||(tot[r.c.cur]={net:0,ded:0});t.net+=r.c.net;t.ded+=r.c.dedTotal});
@@ -2169,7 +2171,7 @@ async function downloadHtml(){
 async function downloadCsv(){
   const head=['Name','Department','Designation','Branch','Country','Currency','Total salary','Days worked','Late','Half days','Absent','Additions','Deductions','Net salary','Status'];
   const lines=[head.map(csvCell).join(',')];
-  activeStaff().forEach(s=>{const x=effective(s,U.ym),c=x.c,e=getEntry(s.id,U.ym);lines.push([s.name,c.dept,s.designation,s.branch,staffCountry(S.rules,s).name,c.cur,c.total,c.daysWorked,c.counts.late,c.counts.half,c.counts.absent,c.addTotal,c.dedTotal,c.net,x.sn?'Approved':(e.status==='Paid'?'Pending':(e.status||'Pending'))].map(csvCell).join(','))});
+  activeStaff().filter(s=>!leftBeforeYm(s,U.ym)).forEach(s=>{const x=effective(s,U.ym),c=x.c,e=getEntry(s.id,U.ym);lines.push([s.name,c.dept,s.designation,s.branch,staffCountry(S.rules,s).name,c.cur,c.total,c.daysWorked,c.counts.late,c.counts.half,c.counts.absent,c.addTotal,c.dedTotal,c.net,x.sn?'Approved':(e.status==='Paid'?'Pending':(e.status||'Pending'))].map(csvCell).join(','))});
   await saveFile('Payroll-'+U.ym+'.csv',lines.join('\n'));
 }
 
